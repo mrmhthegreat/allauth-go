@@ -1,0 +1,21 @@
+{{define "content"}}
+<ul class="plain">
+{{range .emails}}
+<li>
+<b>{{.Email}}</b>
+{{if .Verified}}<span class="badge ok">verified</span>{{else}}<span class="badge no">unverified</span>{{end}}
+{{if .Primary}}<span class="badge ok" style="background:#edf2ff;color:var(--accent)">primary</span>{{end}}
+{{if not .Primary}}
+<form class="inline" method="post" action="{{$.make_primary_url}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="email" value="{{.Email}}"><button class="btn-sm" type="submit">Make primary</button></form>
+<form class="inline" method="post" action="{{$.remove_url}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="email" value="{{.Email}}"><button class="btn-sm btn-danger" type="submit">Remove</button></form>
+{{end}}
+</li>
+{{end}}
+</ul>
+<form method="post" action="{{.add_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<label for="email">Add another email</label>
+<input type="email" id="email" name="email" required>
+<button type="submit">Add email</button>
+</form>
+{{end}}

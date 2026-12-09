@@ -1,0 +1,4 @@
+*.db
+/demo-gin
+/demo-chi
+/tmp/

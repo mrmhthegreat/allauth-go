@@ -1,0 +1,12 @@
+{{define "content"}}
+<table>
+<tr><th>Created</th><th>Device / IP</th></tr>
+{{range .sessions}}
+<tr><td>{{.CreatedAt.Format "Jan 2, 2006 15:04"}}</td><td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Agent}}">{{.IP}}</td></tr>
+{{end}}
+</table>
+<form method="post" action="{{.logout_others_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<button type="submit" class="btn-danger">Sign out other sessions</button>
+</form>
+{{end}}

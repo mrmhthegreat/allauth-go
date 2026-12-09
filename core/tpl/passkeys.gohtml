@@ -1,0 +1,30 @@
+{{define "content"}}
+<ul class="plain">
+{{range .passkeys}}
+<li><b>{{if .Name}}{{.Name}}{{else}}Passkey{{end}}</b> <span style="color:var(--muted);font-size:12px">added {{.CreatedAt.Format "Jan 2, 2006"}}</span>
+<form class="inline" method="post" action="{{$.delete_url}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn-sm btn-danger" type="submit">Remove</button></form></li>
+{{end}}
+</ul>
+<button id="reg-btn" type="button">Add passkey</button>
+<p class="hint">You can also sign in with a passkey from the <a href="{{.login_url}}">sign-in page</a>.</p>
+<script>
+document.getElementById('reg-btn').addEventListener('click', async () => {
+  const csrf = "{{.csrf_token}}";
+  const begin = await fetch("{{.api_begin}}", {method:"POST", headers:{"Content-Type":"application/json","X-CSRF-Token":csrf}, body:JSON.stringify({name:"WebAuthn"}), credentials:"same-origin"});
+  const opts = await begin.json();
+  if (opts.status !== "ok") { alert("Begin failed: " + JSON.stringify(opts.errors||opts)); return; }
+  const cred = await navigator.credentials.create({publicKey: opts.data.options});
+  const enc = new TextEncoder();
+  const payload = {
+    id: cred.id, rawId: btoa(String.fromCharCode(...new Uint8Array(cred.rawId))),
+    type: cred.type, response: {
+      clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(cred.response.clientDataJSON))),
+      attestationObject: btoa(String.fromCharCode(...new Uint8Array(cred.response.attestationObject)))
+    }
+  };
+  const finish = await fetch("{{.api_finish}}", {method:"POST", headers:{"Content-Type":"application/json","X-CSRF-Token":csrf}, body:JSON.stringify(payload), credentials:"same-origin"});
+  const done = await finish.json();
+  if (done.status === "ok") { location.reload(); } else { alert("Finish failed: " + JSON.stringify(done.errors||done)); }
+});
+</script>
+{{end}}

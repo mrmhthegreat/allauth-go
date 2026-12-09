@@ -1,0 +1,45 @@
+{{define "base.gohtml"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.site_name}} - {{.title}}</title>
+<style>
+:root{--fg:#1a1d23;--muted:#6b7280;--accent:#3b5bdb;--bg:#f7f8fa;--card:#fff;--border:#e3e6ea;--err:#c92a2a;--ok:#2b8a3e}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--fg)}
+.wrap{max-width:420px;margin:8vh auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:28px}
+h1{font-size:20px;margin:0 0 18px}
+label{display:block;font-size:13px;font-weight:600;margin:14px 0 4px}
+input[type=text],input[type=email],input[type=password]{width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:6px;font-size:14px}
+input:focus{outline:2px solid #dbe4ff;border-color:var(--accent)}
+button{margin-top:18px;width:100%;padding:10px;background:var(--accent);color:#fff;border:0;border-radius:6px;font-size:14px;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.07)}
+.flash-ok{background:#ebfbee;color:var(--ok);border:1px solid #b2f2bb;padding:9px 12px;border-radius:6px;margin-bottom:14px;font-size:13px}
+.flash-err{background:#fff0f0;color:var(--err);border:1px solid #ffc9c9;padding:9px 12px;border-radius:6px;margin-bottom:14px;font-size:13px}
+.field-err{color:var(--err);font-size:12px;margin-top:3px}
+.hint{color:var(--muted);font-size:13px;margin-top:14px;text-align:center}
+.hint a{color:var(--accent);text-decoration:none}
+code{background:#f1f3f5;padding:2px 5px;border-radius:4px;word-break:break-all}
+ul.plain{list-style:none;padding:0}ul.plain li{padding:8px 0;border-bottom:1px solid var(--border)}
+.badge{display:inline-block;font-size:11px;font-weight:700;border-radius:20px;padding:2px 9px;vertical-align:middle}
+.badge.ok{background:#e6fcf5;color:var(--ok)}.badge.no{background:#fff0f0;color:var(--err)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{text-align:left;padding:7px 4px;border-bottom:1px solid var(--border)}
+form.inline{display:inline}
+.btn-sm{width:auto;margin:0;padding:4px 10px;font-size:12px;background:var(--muted)}
+.btn-danger{background:var(--err)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="card">
+<h1>{{.title}}</h1>
+{{if .flash_success}}<div class="flash-ok">{{.flash_success}}</div>{{end}}
+{{if .flash_error}}<div class="flash-err">{{.flash_error}}</div>{{end}}
+{{template "content" .}}
+</div>
+</div>
+</body>
+</html>{{end}}

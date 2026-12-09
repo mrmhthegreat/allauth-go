@@ -1,0 +1,17 @@
+{{define "content"}}
+<form method="post" action="{{.action}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<label for="login">Email or username</label>
+<input type="text" id="login" name="login" value="{{.login}}" required autofocus>
+<label for="password">Password</label>
+<input type="password" id="password" name="password" required>
+<button type="submit">Sign in</button>
+</form>
+{{if .social_providers}}
+<div style="margin-top:16px;text-align:center;color:var(--muted);font-size:12px">or continue with</div>
+{{range .social_providers}}
+<div style="margin-top:8px"><a href="{{.URL}}" style="display:block;text-align:center;padding:9px;border:1px solid var(--border);border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px">{{.Label}}</a></div>
+{{end}}
+{{end}}
+<p class="hint"><a href="{{.signup_url}}">Create an account</a> &middot; <a href="{{.reset_url}}">Forgot password?</a></p>
+{{end}}
