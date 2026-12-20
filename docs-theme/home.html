@@ -1,0 +1,135 @@
+{% extends "main.html" %}
+{% block tabs %}{{ super() }}
+<div class="home">
+<section class="hero"><div class="in">
+  <h1>Everything behind the <span style="white-space:nowrap">sign-in</span> button, for Go</h1>
+  <p class="lede">allauth-go adds signup, login, email verification, password reset, social login, two-factor and passkeys to your app. It is a plain <code>http.Handler</code> and stores users in your own database.</p>
+  <div class="go">
+    <a class="btn" href="getting-started/">Get started</a>
+    <button class="get" type="button" data-copy="go get github.com/mrmhthegreat/allauth-go">go get github.com/mrmhthegreat/allauth-go</button>
+  </div>
+  <div class="demo">
+    <div>
+      <h2>Switch lines on and off to see the page your users get</h2>
+      <div class="lines">
+        <span class="fixed">opts := allauth.DefaultConfig()</span>
+        <button type="button" aria-pressed="true" data-t="username">opts.AuthMethod = core.AuthMethodEmailOrUsername</button>
+        <button type="button" aria-pressed="true" data-t="passkey">opts.Passkey.Enabled = true</button>
+        <button type="button" aria-pressed="false" data-t="closed">opts.SignupEnabled = false</button>
+        <span class="fixed">a, err := allauth.New(opts, store)</span>
+        <button type="button" aria-pressed="true" data-t="google">a.RegisterGoogle(id, secret)</button>
+        <button type="button" aria-pressed="false" data-t="github">a.RegisterGitHub(id, secret)</button>
+        <span class="fixed">http.Handle("/", a.Handler())</span>
+      </div>
+    </div>
+    <div>
+      <div class="card" role="img" aria-label="Preview of the sign-in page">
+        <b class="t">Sign in</b>
+        <label data-label>Email or username</label><div class="f"></div>
+        <label>Password</label><div class="f"></div>
+        <div class="b p">Sign in</div>
+        <div class="b" data-on="passkey">Sign in with a passkey</div>
+        <p class="m" data-social>or continue with</p>
+        <div class="b" data-on="google">Continue with Google</div>
+        <div class="b" data-on="github" hidden>Continue with GitHub</div>
+        <p class="m"><span data-signup>Create an account &middot; </span>Forgot password?</p>
+      </div>
+      <p>This is the built-in page. Replace any template, or skip them all and use the JSON API.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="sec"><div class="in">
+  <h2>What is included</h2>
+  <p>The feature set follows <a href="https://docs.allauth.org/">django-allauth</a>. Your users get ready-made pages, and your own frontend can use the JSON API instead.</p>
+  <dl class="feat">
+    <dt>Accounts</dt><dd>Signup, login by email or username, email verification, several addresses per user, password reset and change, account deletion.</dd>
+    <dt>Social sign-in</dt><dd>Google, GitHub, Facebook, LinkedIn, and any OpenID Connect provider such as Auth0, Keycloak or Okta. Users can connect and disconnect providers.</dd>
+    <dt>Second factor</dt><dd>Authenticator apps, single-use recovery codes, and passkeys that work as a second factor or replace the password.</dd>
+    <dt>Sessions</dt><dd>Stored on the server, so you can list them and sign out other devices. Admins can impersonate a user if you allow it.</dd>
+    <dt>Storage</dt><dd>GORM for SQLite, Postgres, MySQL and SQL Server, sqlc for SQLite, memory for tests, or your own implementation of one interface.</dd>
+  </dl>
+</div></section>
+
+<section class="sec"><div class="in two">
+  <div>
+    <h2>Keep your router</h2>
+    <p>Mount the handler, then guard your own routes with one middleware. Visitors who are not signed in go to the login page and come back where they were.</p>
+    <p><a href="adapters/">Framework guide</a></p>
+  </div>
+  <div>
+    <div class="tabs" role="tablist" aria-label="Framework">
+      <button role="tab" type="button" id="t-std" aria-controls="p-std" aria-selected="true">net/http</button>
+      <button role="tab" type="button" id="t-gin" aria-controls="p-gin" aria-selected="false" tabindex="-1">Gin</button>
+      <button role="tab" type="button" id="t-chi" aria-controls="p-chi" aria-selected="false" tabindex="-1">Chi</button>
+      <button role="tab" type="button" id="t-echo" aria-controls="p-echo" aria-selected="false" tabindex="-1">Echo</button>
+      <button role="tab" type="button" id="t-fiber" aria-controls="p-fiber" aria-selected="false" tabindex="-1">Fiber</button>
+    </div>
+    <pre role="tabpanel" tabindex="0" id="p-std" aria-labelledby="t-std">mux.Handle("/accounts/", a.Handler())
+mux.Handle("/private", a.RequireUser()(page))</pre>
+    <pre role="tabpanel" tabindex="0" id="p-gin" aria-labelledby="t-gin" hidden>ginadapter.Mount(r, a)
+r.GET("/private", ginadapter.RequireUser(a), page)</pre>
+    <pre role="tabpanel" tabindex="0" id="p-chi" aria-labelledby="t-chi" hidden>chiadapter.Mount(r, a)
+r.With(a.RequireUser()).Get("/private", page)</pre>
+    <pre role="tabpanel" tabindex="0" id="p-echo" aria-labelledby="t-echo" hidden>echoadapter.Mount(e, a)
+e.GET("/private", page, echo.WrapMiddleware(a.RequireUser()))</pre>
+    <pre role="tabpanel" tabindex="0" id="p-fiber" aria-labelledby="t-fiber" hidden>fiberadapter.Mount(app, a)
+user := fiberadapter.User(c, a) // nil when signed out</pre>
+  </div>
+</div></section>
+
+<section class="sec"><div class="in two">
+  <div>
+    <h2>What happens when someone signs in</h2>
+    <p>Password and social logins take the same path, so a new provider cannot skip a check.</p>
+    <p>The library is young and has not had an outside security audit. Read the <a href="security/">security notes</a> before you put it in production.</p>
+  </div>
+  <ol class="gate">
+    <li><b>The credentials are checked</b>Password attempts are rate limited and take the same time whether or not the account exists. Provider emails count only if the provider verified them.</li>
+    <li><b>The email address must be confirmed</b>Only when you make verification mandatory. Otherwise this step is skipped.</li>
+    <li><b>The second factor is asked for</b>If the user has set up an authenticator app or a passkey.</li>
+    <li><b>The session gets a new ID</b>An ID planted before the login is worthless afterwards.</li>
+  </ol>
+</div></section>
+</div>
+<script>
+(() => {
+  const root = document.querySelector(".home"), $ = s => root.querySelector(s);
+  const on = t => $(`[data-t="${t}"]`).getAttribute("aria-pressed") === "true";
+  const draw = () => {
+    root.querySelectorAll("[data-on]").forEach(e => e.hidden = !on(e.dataset.on));
+    $("[data-social]").hidden = !on("google") && !on("github");
+    $("[data-signup]").hidden = on("closed");
+    $("[data-label]").textContent = on("username") ? "Email or username" : "Email";
+  };
+  root.querySelectorAll("[data-t]").forEach(b => b.addEventListener("click", () => {
+    b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+    draw();
+  }));
+  const tabs = [...root.querySelectorAll("[role=tab]")];
+  const pick = t => tabs.forEach(x => {
+    const sel = x === t;
+    x.setAttribute("aria-selected", sel);
+    x.tabIndex = sel ? 0 : -1;
+    document.getElementById(x.getAttribute("aria-controls")).hidden = !sel;
+  });
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => pick(t));
+    t.addEventListener("keydown", e => {
+      const d = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+      if (!d) return;
+      const n = tabs[(i + d + tabs.length) % tabs.length];
+      pick(n); n.focus();
+    });
+  });
+  const get = $("[data-copy]");
+  get.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(get.dataset.copy);
+    const text = get.textContent;
+    get.textContent = "Copied to clipboard";
+    setTimeout(() => { get.textContent = text; }, 1500);
+  });
+})();
+</script>
+{% endblock %}
+{% block container %}{% endblock %}

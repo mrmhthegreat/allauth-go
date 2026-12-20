@@ -12,7 +12,7 @@ opts.SiteName = "My App"
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `SignupEnabled` | `true` | Enables POST /signup. |
+| `SignupEnabled` | `true` | Allows new accounts, including first-time social logins. |
 | `EmailVerification` | `"optional"` | `"mandatory"` (confirm before login), `"optional"` (login immediately), `"none"` (auto-verify). |
 | `AuthMethod` | `"email"` | `"email"`, `"username"` or `"email_or_username"`. |
 | `UsernameMinLength` | `3` | Signup validation. |
@@ -22,10 +22,11 @@ opts.SiteName = "My App"
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `BaseURL` | `""` | Absolute origin, e.g. `https://app.example`. Required for correct email links and social redirect URIs. |
+| `BaseURL` | `""` | Absolute origin, e.g. `https://app.example`. Required for email links, social redirect URIs and passkeys. |
 | `HTMLPrefix` | `/accounts` | Browser routes. Set `""` to disable (headless-only deployments). |
 | `APIPrefix` | `/api/auth` | JSON routes. Set `""` for browser-only deployments. |
-| `LoginRedirectURL` / `LogoutRedirectURL` / `SignupRedirectURL` | `/` | Redirect destinations in browser mode; a same-site `next` parameter always wins. |
+| `LoginRedirectURL` / `LogoutRedirectURL` / `SignupRedirectURL` | `/` | Redirect destinations in browser mode; a same-site `next` parameter wins. |
+| `EmailConfirmURL` / `PasswordResetURL` | `""` | Pages of your own frontend to link from emails instead of the built-in ones. The token is added as `?token=`. |
 
 ## Sessions & cookies
 
@@ -57,14 +58,14 @@ opts.Mailer = core.TemplateMailer(func(m core.MailMessage) error {
 
 `opts.RateLimitWindow` (default 5m) and `opts.RateLimitMax` (default
 10) configure the built-in in-memory limiter applied to login, reset,
-verification-resend and MFA attempts. Provide your own Redis-backed
+verification-resend, signup, password and MFA attempts. Provide your own Redis-backed
 implementation via `core.RateLimiter` for multi-instance deployments.
 
 ## MFA & passkeys
 
 ```go
 opts.MFA.Enabled = true        // TOTP + recovery code endpoints
-opts.MFA.ForceMFA = true        // redirect to setup after signup
+opts.MFA.ForceMFA = true       // send users without a second factor to setup
 opts.Passkey.Enabled = true
 opts.Passkey.RPID = "example.com"            // defaults to host of BaseURL
 opts.Passkey.RPOrigins = []string{"https://example.com"}
@@ -73,12 +74,22 @@ opts.Passkey.RPOrigins = []string{"https://example.com"}
 ## Templates
 
 `opts.Templates` is an `fs.FS` with the same file names as
-`core/tpl/*.gohtml` — provide one file or all of them to override the
-embedded set. Each page template defines a `content` block rendered
-inside `base.gohtml`.
+[`core/tpl/*.gohtml`](https://github.com/mrmhthegreat/allauth-go/tree/main/core/tpl).
+Provide one file or all of them; missing files fall back to the embedded
+set. Each page template defines a `content` block rendered inside
+`base.gohtml`. Pages with passkey buttons also use the built-in
+`passkey_js` block.
 
-## Proxy settings
+## Behind a reverse proxy
 
-`TrustProxyHeaders = true` uses `X-Forwarded-For` for rate-limit keys
-and session records when running behind a reverse proxy / load
-balancer.
+`TrustProxyHeaders = true` takes the client IP for rate limiting and
+session records from `X-Forwarded-For`. It uses the **last** entry, the
+one your proxy appended. Leave it off when the app is reachable directly,
+because clients can forge the header.
+
+## Validation
+
+`allauth.New` returns an error for settings that would weaken or break
+authentication silently: unknown `EmailVerification` or `AuthMethod`
+values, a relative `BaseURL`, equal prefixes, or passkeys without a
+relying party ID.

@@ -8,8 +8,11 @@ every feature (including `{provider}` social routes) works everywhere.
 
 ```go
 a, _ := allauth.New(opts, store)
-http.Handle("/accounts/", http.StripPrefix("", a.Handler())) // or just:
-http.Handle("/", a.Handler())
+mux := http.NewServeMux()
+mux.Handle("/accounts/", a.Handler())
+mux.Handle("/api/auth/", a.Handler())
+
+mux.Handle("/private", a.RequireUser()(http.HandlerFunc(myHandler)))
 ```
 
 ## Gin
@@ -19,8 +22,10 @@ r := gin.Default()
 ginadapter.Mount(r, a)
 
 // protect your own routes:
-private := a.Middleware()(http.HandlerFunc(myHandler))
-r.GET("/private", gin.WrapH(private))
+r.GET("/private", ginadapter.RequireUser(a), func(c *gin.Context) {
+    user := a.User(c.Request)
+    // ...
+})
 ```
 
 ## Echo
@@ -30,7 +35,8 @@ e := echo.New()
 echoadapter.Mount(e, a)
 
 // protect your own routes:
-e.GET("/private", echo.WrapHandler(a.Middleware()(myStdHandler)))
+e.GET("/private", myHandler, echo.WrapMiddleware(a.RequireUser()))
+// inside: user := a.User(c.Request())
 ```
 
 ## Chi
@@ -40,7 +46,7 @@ r := chi.NewRouter()
 chiadapter.Mount(r, a)
 
 // protect your own routes:
-r.With(a.Middleware()).Get("/private", myHandler)
+r.With(a.RequireUser()).Get("/private", myHandler)
 ```
 
 ## Fiber
@@ -53,15 +59,18 @@ app := fiber.New()
 fiberadapter.Mount(app, a)
 
 // resolving the user inside fiber handlers:
-u := a.UserFromSessionID(c.Cookies(a.Config.SessionCookie))
+u := fiberadapter.User(c, a) // nil when signed out
 ```
 
-## Middleware notes
+## The two middlewares
 
-`a.Middleware()` (net/http style) loads/creates the session, injects
-the user and persists session changes — wrap it around your protected
-routes. `a.User(r)` resolves the signed-in user for any wrapped
-request. Under Fiber, use `a.UserFromSessionID` as shown above.
+| | Anonymous visitor |
+| --- | --- |
+| `a.Middleware()` | Passes through; `a.User(r)` returns `nil`. Use it for pages that merely look different when signed in. |
+| `a.RequireUser()` | Browsers go to the login page and return afterwards. Requests that do not accept HTML get a 401 JSON error. |
+
+`a.User(r)` only works on routes wrapped in one of them. Gin has its own
+versions: `ginadapter.Middleware(a)` and `ginadapter.RequireUser(a)`.
 
 ## Gin route conflict note
 
