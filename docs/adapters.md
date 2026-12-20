@@ -1,79 +1,110 @@
-# Framework adapters
+# Frameworks
 
-The core handler is plain `net/http`. Adapters mount it without
-stripping the path prefix — the internal router sees full URLs, so
-every feature (including `{provider}` social routes) works everywhere.
+allauth-go is a standard `http.Handler`. With `net/http` you mount it
+directly, and small adapters do the same for other frameworks.
 
-## stdlib
+## Mount the routes
 
-```go
-a, _ := allauth.New(opts, store)
-mux := http.NewServeMux()
-mux.Handle("/accounts/", a.Handler())
-mux.Handle("/api/auth/", a.Handler())
+=== "net/http"
 
-mux.Handle("/private", a.RequireUser()(http.HandlerFunc(myHandler)))
-```
+    ```go
+    mux := http.NewServeMux()
+    mux.Handle("/accounts/", a.Handler())
+    mux.Handle("/api/auth/", a.Handler())
 
-## Gin
+    mux.Handle("/private", a.RequireUser()(http.HandlerFunc(private)))
+    ```
 
-```go
-r := gin.Default()
-ginadapter.Mount(r, a)
+=== "Gin"
 
-// protect your own routes:
-r.GET("/private", ginadapter.RequireUser(a), func(c *gin.Context) {
-    user := a.User(c.Request)
-    // ...
-})
-```
+    ```go
+    import ginadapter "github.com/mrmhthegreat/allauth-go/adapter/gin"
 
-## Echo
+    r := gin.Default()
+    ginadapter.Mount(r, a)
 
-```go
-e := echo.New()
-echoadapter.Mount(e, a)
+    r.GET("/private", ginadapter.RequireUser(a), func(c *gin.Context) {
+    	c.String(http.StatusOK, "Hello %s", a.User(c.Request).Username)
+    })
+    ```
 
-// protect your own routes:
-e.GET("/private", myHandler, echo.WrapMiddleware(a.RequireUser()))
-// inside: user := a.User(c.Request())
-```
+=== "Chi"
 
-## Chi
+    ```go
+    import chiadapter "github.com/mrmhthegreat/allauth-go/adapter/chi"
 
-```go
-r := chi.NewRouter()
-chiadapter.Mount(r, a)
+    r := chi.NewRouter()
+    chiadapter.Mount(r, a)
 
-// protect your own routes:
-r.With(a.RequireUser()).Get("/private", myHandler)
-```
+    r.With(a.RequireUser()).Get("/private", private)
+    ```
 
-## Fiber
+=== "Echo"
 
-Fiber does not use `net/http`; the adapter bridges through
-`gofiber/adaptor`:
+    ```go
+    import echoadapter "github.com/mrmhthegreat/allauth-go/adapter/echo"
 
-```go
-app := fiber.New()
-fiberadapter.Mount(app, a)
+    e := echo.New()
+    echoadapter.Mount(e, a)
 
-// resolving the user inside fiber handlers:
-u := fiberadapter.User(c, a) // nil when signed out
-```
+    e.GET("/private", func(c echo.Context) error {
+    	return c.String(http.StatusOK, "Hello "+a.User(c.Request()).Username)
+    }, echo.WrapMiddleware(a.RequireUser()))
+    ```
 
-## The two middlewares
+=== "Fiber"
 
-| | Anonymous visitor |
+    ```go
+    import fiberadapter "github.com/mrmhthegreat/allauth-go/adapter/fiber"
+
+    app := fiber.New()
+    fiberadapter.Mount(app, a)
+
+    app.Get("/private", func(c *fiber.Ctx) error {
+    	u := fiberadapter.User(c, a) // nil when signed out
+    	if u == nil {
+    		return c.Redirect("/accounts/login?next=/private")
+    	}
+    	return c.SendString("Hello " + u.Username)
+    })
+    ```
+
+The adapters support Gin 1, Chi 5, Echo 4 and Fiber 2.
+
+!!! warning "Do not strip the prefix"
+    The handler expects the full path, such as `/accounts/login`. Do not wrap
+    it in `http.StripPrefix` or mount it inside a route group that has a
+    prefix. Change `HTMLPrefix` and `APIPrefix` instead.
+
+## Protect your own routes
+
+| Middleware | Visitor who is signed out |
 | --- | --- |
-| `a.Middleware()` | Passes through; `a.User(r)` returns `nil`. Use it for pages that merely look different when signed in. |
-| `a.RequireUser()` | Browsers go to the login page and return afterwards. Requests that do not accept HTML get a 401 JSON error. |
+| `a.RequireUser()` | Browsers go to the login page and come back afterwards. Requests that do not accept HTML get a 401 JSON error. |
+| `a.Middleware()` | The request continues, and `a.User(r)` returns `nil`. Use it for pages that only look different when signed in. |
 
-`a.User(r)` only works on routes wrapped in one of them. Gin has its own
-versions: `ginadapter.Middleware(a)` and `ginadapter.RequireUser(a)`.
+`a.User(r)` works only on routes behind one of them. Gin has its own
+versions, `ginadapter.RequireUser(a)` and `ginadapter.Middleware(a)`. Fiber
+does not use `net/http`, so call `fiberadapter.User(c, a)` in the handler.
 
-## Gin route conflict note
+## Forms on your own pages
 
-`ginadapter.Mount` registers `/accounts/*path`. If your app also
-defines `/accounts/...` routes on the same engine, register them before
-mounting or pick a different `HTMLPrefix`.
+A sign-out button on your page posts to the built-in route and needs the CSRF
+token. On a route behind either middleware:
+
+```go
+token := core.CSRFToken(core.SessionFromRequest(r))
+```
+
+```html
+<form method="post" action="/accounts/logout">
+  <input type="hidden" name="csrf_token" value="{{.Token}}">
+  <button type="submit">Sign out</button>
+</form>
+```
+
+## Route conflicts in Gin
+
+`ginadapter.Mount` registers `/accounts/*path`. Gin does not allow other
+routes under the same prefix, so pick a different `HTMLPrefix` if your app
+already uses `/accounts`.

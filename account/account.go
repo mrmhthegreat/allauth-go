@@ -1,7 +1,7 @@
 // Package account implements local-account authentication flows:
 // signup, login/logout, email verification, password management, email
 // address management, session management, account deletion and admin
-// impersonation — mirroring django-allauth's "account" app.
+// impersonation.
 package account
 
 import (

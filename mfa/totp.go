@@ -1,4 +1,4 @@
-// Package mfa implements django-allauth's second-factor modules:
+// Package mfa implements the second-factor modules:
 // TOTP authenticator apps, recovery codes and FIDO2/WebAuthn passkeys.
 package mfa
 

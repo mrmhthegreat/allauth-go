@@ -1,7 +1,7 @@
 // Package social implements third-party (social) account login and
-// account connections, mirroring django-allauth's "socialaccount"
-// module. Providers are pluggable; five are built in: Google, GitHub,
-// Facebook, LinkedIn (OpenID Connect) and a generic OIDC connector.
+// account connections. Providers are pluggable; five are built in:
+// Google, GitHub, Facebook, LinkedIn (OpenID Connect) and a generic
+// OIDC connector.
 package social
 
 import (

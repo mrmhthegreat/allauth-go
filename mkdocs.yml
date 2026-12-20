@@ -4,6 +4,10 @@ site_description: Signup, login, social sign-in, two-factor and passkeys for Go 
 repo_url: https://github.com/mrmhthegreat/allauth-go
 repo_name: mrmhthegreat/allauth-go
 edit_uri: edit/main/docs/
+site_author: Hassaan Ahmad
+copyright: >-
+  Released under the <a href="https://github.com/mrmhthegreat/allauth-go/blob/main/LICENSE">MIT License</a>.
+  Contact: <a href="mailto:mrmhthegreat@gmail.com">mrmhthegreat@gmail.com</a>
 
 theme:
   name: material
@@ -30,9 +34,20 @@ theme:
     - content.tabs.link
     - navigation.footer
     - navigation.sections
+    - navigation.tabs
     - navigation.top
     - search.highlight
     - toc.follow
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/mrmhthegreat/allauth-go
+      name: allauth-go on GitHub
+    - icon: material/email-outline
+      link: mailto:mrmhthegreat@gmail.com
+      name: Email mrmhthegreat@gmail.com
 
 extra_css: [assets/site.css]
 exclude_docs: requirements.txt
@@ -53,15 +68,26 @@ validation:
 
 nav:
   - Home: index.md
-  - Start here:
-      - Getting started: getting-started.md
+  - Guides:
+      - Start here:
+          - Getting started: getting-started.md
+          - Frameworks: adapters.md
+          - Storage: storage.md
+      - Features:
+          - Accounts and sessions: accounts.md
+          - Social login: social.md
+          - Two-factor and passkeys: mfa.md
+          - Sending email: email.md
+          - Customizing the pages: templates.md
+      - Operation:
+          - Going to production: production.md
+          - Troubleshooting: troubleshooting.md
+  - Reference:
       - Configuration: configuration.md
-      - Frameworks: adapters.md
-      - Storage: storage.md
-  - Features:
-      - Social login: social.md
-      - Two-factor and passkeys: mfa.md
       - JSON API: headless.md
+      - Go packages: https://pkg.go.dev/github.com/mrmhthegreat/allauth-go
   - Project:
       - Security: security.md
+      - Support: support.md
       - Roadmap: roadmap.md
+      - Releases: https://github.com/mrmhthegreat/allauth-go/releases
