@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 func newTestStore(t *testing.T) *Store {

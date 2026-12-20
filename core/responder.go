@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,7 +30,12 @@ type Form struct {
 	values map[string]string
 }
 
-// ParseForm decodes the request body into a Form regardless of mode.
+// MaxBodyBytes caps request bodies; auth payloads are tiny.
+const MaxBodyBytes = 1 << 20
+
+// ParseForm decodes the request body into a Form. Browser routes accept
+// forms and JSON; JSON routes accept application/json only, because form
+// posts can be sent cross-origin without a CORS preflight.
 // Form values from the query string are ignored except for lookups by
 // handlers that pass them explicitly.
 func ParseForm(r *http.Request) (*Form, error) {
@@ -39,8 +45,10 @@ func ParseForm(r *http.Request) (*Form, error) {
 		body := map[string]any{}
 		dec := json.NewDecoder(r.Body)
 		if err := dec.Decode(&body); err != nil {
-			// empty body is fine
-			return f, nil
+			if errors.Is(err, io.EOF) { // empty body is fine
+				return f, nil
+			}
+			return nil, ErrInvalidBody
 		}
 		for k, v := range body {
 			switch tv := v.(type) {
@@ -55,8 +63,14 @@ func ParseForm(r *http.Request) (*Form, error) {
 		}
 		return f, nil
 	}
+	if ModeOf(r) == ModeJSON {
+		if r.ContentLength != 0 {
+			return nil, ErrUnsupportedMedia
+		}
+		return f, nil
+	}
 	if err := r.ParseForm(); err != nil {
-		return nil, WithStatus(400, fmt.Errorf("invalid form body"))
+		return nil, ErrInvalidBody
 	}
 	for k := range r.PostForm {
 		f.values[k] = r.PostForm.Get(k)
@@ -66,6 +80,10 @@ func ParseForm(r *http.Request) (*Form, error) {
 
 // String returns a value.
 func (f *Form) String(key string) string { return strings.TrimSpace(f.values[key]) }
+
+// Secret returns a value untouched; use it for passwords, where leading
+// and trailing spaces are significant.
+func (f *Form) Secret(key string) string { return f.values[key] }
 
 // Has reports whether a key was submitted.
 func (f *Form) Has(key string) bool { _, ok := f.values[key]; return ok }
@@ -88,11 +106,7 @@ func (res *Responder) Page(w http.ResponseWriter, r *http.Request, templateName 
 		res.json(w, http.StatusOK, payload)
 		return
 	}
-	res.prepareHTML(r, data)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := res.Templates.Render(w, templateName, data); err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
-	}
+	res.pageWithStatus(w, r, http.StatusOK, templateName, data)
 }
 
 // Data carries mode-specific values into Page's JSON payload only.
@@ -123,8 +137,20 @@ func (res *Responder) OK(w http.ResponseWriter, r *http.Request, redirectPath st
 	if flash != "" {
 		s.Set(SessFlashSuccess, flash)
 	}
-	target := res.redirectTarget(r, redirectPath)
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	http.Redirect(w, r, res.redirectTarget(r, redirectPath), http.StatusSeeOther)
+}
+
+// Next reports the next step of a flow that is not finished yet, e.g. the
+// second-factor prompt. Unlike OK it ignores the "next" parameter.
+func (res *Responder) Next(w http.ResponseWriter, r *http.Request, step, flash string, data map[string]any) {
+	if ModeOf(r) == ModeJSON {
+		res.OK(w, r, step, flash, data)
+		return
+	}
+	if flash != "" {
+		SessionFromRequest(r).Set(SessFlashSuccess, flash)
+	}
+	http.Redirect(w, r, step, http.StatusSeeOther)
 }
 
 // Created reports a newly created resource (201 in JSON mode).
@@ -164,14 +190,33 @@ func (res *Responder) Error(w http.ResponseWriter, r *http.Request, err error) {
 	if len(fields) > 1 {
 		msg += fmt.Sprintf(" (%d more errors)", len(fields)-1)
 	}
-	// Field errors flash and return to the referring form.
-	if status < 500 && r.Referer() != "" {
+	// Signed-out visitors go to the login page and come back afterwards.
+	if errors.Is(err, ErrNotAuthenticated) {
 		s.Set(SessFlashError, msg)
-		http.Redirect(w, r, r.Referer(), http.StatusSeeOther)
+		target := res.Opts.HTMLPrefix + "/login"
+		if r.Method == http.MethodGet {
+			target += "?next=" + url.QueryEscape(r.URL.RequestURI())
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
-	s.Set(SessFlashError, msg)
+	// Failed form posts flash and return to the form they came from. Only
+	// same-host referers qualify, and never for GET: that could loop.
+	if back := formReferer(r); status < 500 && r.Method != http.MethodGet && back != "" {
+		s.Set(SessFlashError, msg)
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
 	res.pageWithStatus(w, r, status, TplError, map[string]any{"message": msg})
+}
+
+// formReferer returns the path of a same-host Referer, or "".
+func formReferer(r *http.Request) string {
+	u, err := url.Parse(r.Referer())
+	if err != nil || u.Host == "" || u.Host != r.Host || !SafeRedirect(u.RequestURI()) {
+		return ""
+	}
+	return u.RequestURI()
 }
 
 // pageWithStatus renders a page into a buffer first so the response can
@@ -186,7 +231,12 @@ func (res *Responder) pageWithStatus(w http.ResponseWriter, r *http.Request, sta
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "same-origin") // reset links carry a token
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
@@ -261,26 +311,44 @@ func (res *Responder) prepareHTML(r *http.Request, data map[string]any) {
 // redirectTarget honors a same-site "next" parameter, else the given
 // fallback.
 func (res *Responder) redirectTarget(r *http.Request, fallback string) string {
-	next := r.URL.Query().Get("next")
-	if next == "" {
-		next = r.PostForm.Get("next")
-	}
-	if next != "" && safeRedirect(next) {
+	if next := NextParam(r); next != "" {
 		return next
 	}
 	return fallback
 }
 
-func safeRedirect(target string) bool {
-	u, err := url.Parse(target)
-	if err != nil || u.IsAbs() || u.Host != "" {
+// NextParam returns the request's "next" parameter (query string or form
+// body) when it is a safe same-site path, else "".
+func NextParam(r *http.Request) string {
+	next := r.URL.Query().Get("next")
+	if next == "" {
+		next = r.PostForm.Get("next")
+	}
+	if !SafeRedirect(next) {
+		return ""
+	}
+	return next
+}
+
+// SafeRedirect reports whether target is a path on this site. Browsers
+// treat a backslash like a slash and drop tabs and newlines, so "/\evil.com"
+// and "/\t/evil.com" are as dangerous as "//evil.com".
+func SafeRedirect(target string) bool {
+	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
 		return false
 	}
-	return strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//")
+	for _, c := range target {
+		if c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	u, err := url.Parse(target)
+	return err == nil && !u.IsAbs() && u.Host == ""
 }
 
 func (res *Responder) json(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -291,20 +359,38 @@ func asValidation(err error, target **ValidationError) bool {
 	return errors.As(err, target)
 }
 
+// publicErrors maps sentinel errors to the code and message shown to
+// clients. Anything else is reported generically to avoid leaking internals.
+var publicErrors = []struct {
+	err           error
+	code, message string
+}{
+	{ErrInvalidCredentials, "invalid_credentials", "The email/username or password is incorrect."},
+	{ErrRateLimited, "rate_limited", "Too many attempts. Please try again later."},
+	{ErrTokenNotFound, "token_not_found", "This link is no longer valid."},
+	{ErrTokenExpired, "token_expired", "This link has expired."},
+	{ErrNotAuthenticated, "not_authenticated", "You need to sign in to continue."},
+	{ErrCSRF, "csrf_failed", "Your session expired. Please try again."},
+	{ErrForbidden, "forbidden", "You are not allowed to do that."},
+	{ErrInvalidBody, "invalid_body", "The request body could not be read."},
+	{ErrUnsupportedMedia, "unsupported_media_type", "Send the request body as application/json."},
+	{ErrDisabled, "disabled", "This feature is not enabled."},
+	{ErrInvalidState, "invalid_state", "The sign-in attempt expired. Please start again."},
+	{ErrSocialExists, "social_exists", "This account is already connected to a user."},
+	{ErrDuplicateEmail, "duplicate_email", "This email address is already in use."},
+	{ErrDuplicateUsername, "duplicate_username", "This username is already taken."},
+	{ErrUserNotFound, "not_found", "User not found."},
+	{ErrEmailNotFound, "not_found", "Email address not found."},
+	{ErrSocialNotFound, "not_found", "Provider not found."},
+	{ErrTOTPNotFound, "not_found", "Two-factor authentication is not set up."},
+	{ErrPasskeyNotFound, "not_found", "Passkey not found."},
+}
+
 func errCode(err error) string {
-	switch {
-	case errors.Is(err, ErrInvalidCredentials):
-		return "invalid_credentials"
-	case errors.Is(err, ErrRateLimited):
-		return "rate_limited"
-	case errors.Is(err, ErrTokenNotFound):
-		return "token_not_found"
-	case errors.Is(err, ErrTokenExpired):
-		return "token_expired"
-	case errors.Is(err, ErrNotAuthenticated):
-		return "not_authenticated"
-	case errors.Is(err, ErrCSRF):
-		return "csrf_failed"
+	for _, p := range publicErrors {
+		if errors.Is(err, p.err) {
+			return p.code
+		}
 	}
 	return "error"
 }
@@ -314,23 +400,10 @@ func errCode(err error) string {
 func Is(err, target error) bool { return errors.Is(err, target) }
 
 func publicMessage(err error) string {
-	switch {
-	case errors.Is(err, ErrInvalidCredentials):
-		return "The email/username or password is incorrect."
-	case errors.Is(err, ErrRateLimited):
-		return "Too many attempts. Please try again later."
-	case errors.Is(err, ErrTokenNotFound):
-		return "This link is no longer valid."
-	case errors.Is(err, ErrTokenExpired):
-		return "This link has expired."
-	case errors.Is(err, ErrNotAuthenticated):
-		return "You need to sign in to continue."
-	case errors.Is(err, ErrCSRF):
-		return "Your session expired. Please try again."
-	}
-	var ve *ValidationError
-	if errors.As(err, &ve) {
-		return "Validation failed."
+	for _, p := range publicErrors {
+		if errors.Is(err, p.err) {
+			return p.message
+		}
 	}
 	return "Something went wrong."
 }

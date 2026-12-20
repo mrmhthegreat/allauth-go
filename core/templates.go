@@ -35,6 +35,13 @@ const (
 	TplMessage        = "message.gohtml"
 	TplError          = "error.gohtml"
 	TplPasskeys       = "passkeys.gohtml"
+	TplAccount        = "account.gohtml"
+	TplConnections    = "connections.gohtml"
+	TplRecoveryCodes  = "recovery_codes.gohtml"
+	TplTOTPManage     = "totp_manage.gohtml"
+
+	// tplPasskeyJS holds the shared WebAuthn browser code.
+	tplPasskeyJS = "passkey_js.gohtml"
 )
 
 // NewTemplateRenderer builds templates from the override FS or the
@@ -52,7 +59,12 @@ func NewTemplateRenderer(override fs.FS) (*TemplateRenderer, error) {
 	}
 	files := []string{TplLogin, TplSignup, TplMFAAuth, TplTOTPSetup,
 		TplEmails, TplSessions, TplChangePassword, TplResetRequest,
-		TplResetConfirm, TplMessage, TplError, TplPasskeys}
+		TplResetConfirm, TplMessage, TplError, TplPasskeys,
+		TplAccount, TplConnections, TplRecoveryCodes, TplTOTPManage}
+	passkeyJS, err := fs.ReadFile(tplFS, "tpl/"+tplPasskeyJS)
+	if err != nil {
+		return nil, err
+	}
 	sets := map[string]*template.Template{}
 	for _, f := range files {
 		content, err := fs.ReadFile(tplFS, "tpl/"+f)
@@ -67,6 +79,9 @@ func NewTemplateRenderer(override fs.FS) (*TemplateRenderer, error) {
 		set := template.New(f)
 		if _, err := set.New(TplBase).Parse(string(base)); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", TplBase, err)
+		}
+		if _, err := set.New(tplPasskeyJS).Parse(string(passkeyJS)); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", tplPasskeyJS, err)
 		}
 		if _, err := set.Parse(string(content)); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", f, err)

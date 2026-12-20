@@ -1,0 +1,67 @@
+site_name: allauth-go
+site_url: https://mrmhthegreat.github.io/allauth-go/
+site_description: Signup, login, social sign-in, two-factor and passkeys for Go web apps. One library, any router, your database.
+repo_url: https://github.com/mrmhthegreat/allauth-go
+repo_name: mrmhthegreat/allauth-go
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  custom_dir: docs-theme
+  font: false # fonts are self-hosted, see assets/site.css
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: { icon: material/weather-night, name: Switch to dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: { icon: material/weather-sunny, name: Switch to light mode }
+  features:
+    - content.action.edit
+    - content.code.copy
+    - content.tabs.link
+    - navigation.footer
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - toc.follow
+
+extra_css: [assets/site.css]
+exclude_docs: requirements.txt
+
+plugins: [search]
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed: { alternate_style: true }
+
+validation:
+  links: { anchors: warn }
+
+nav:
+  - Home: index.md
+  - Start here:
+      - Getting started: getting-started.md
+      - Configuration: configuration.md
+      - Frameworks: adapters.md
+      - Storage: storage.md
+  - Features:
+      - Social login: social.md
+      - Two-factor and passkeys: mfa.md
+      - JSON API: headless.md
+  - Project:
+      - Security: security.md
+      - Roadmap: roadmap.md

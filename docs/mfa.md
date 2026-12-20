@@ -6,8 +6,10 @@
    returns a `secret` and an `otpauth://` URL for QR apps. The secret
    is stored **unconfirmed** until first use.
 2. `POST /mfa/totp/activate` with a live `code` confirms enrollment and
-   issues **ten recovery codes** — returned once, stored hashed.
-3. Login flow: password OK → session enters `mfa_pending` state → the
+   issues **ten recovery codes**, shown once and stored hashed. Until
+   then the account has no second factor, and reloading the setup page
+   keeps the same secret.
+3. Login flow: password or social login OK → session enters `mfa_pending` state → the
    user must supply a TOTP code or any unused recovery code.
 
 Implementation is a dependency-free RFC 4226/6238 (HMAC-SHA1, 6 digits,
@@ -38,15 +40,23 @@ opts.Passkey.RPID = "example.com"                      // no scheme/port
 opts.Passkey.RPOrigins = []string{"https://example.com"}
 ```
 
-The embedded passkeys page ships the browser-side ceremony script; SPAs
+The built-in login, two-factor and passkeys pages ship the browser-side ceremony script; SPAs
 call the four endpoints directly and pass the resulting
 `navigator.credentials` objects back as JSON.
 
 Passkeys also satisfy the MFA gate: a password login with passkeys
 enrolled lists `"passkey"` among the available methods, and a passkey
-login bypasses the password entirely.
+login replaces the password entirely. For that reason the device must
+verify the user (PIN or biometrics), and credentials are registered as
+discoverable.
+
+Synced passkeys (iCloud Keychain, Google Password Manager) are supported.
+Custom stores must persist `Passkey.BackupEligible` and `BackupState`, or
+those logins fail.
 
 ## ForceMFA
 
-`opts.MFA.ForceMFA = true` redirects fresh signups to the TOTP setup
-page (browser mode) so every account has a second factor.
+`opts.MFA.ForceMFA = true` sends users without a second factor to the
+TOTP setup page after signup and after each login. JSON responses carry
+`"mfa_setup_required": true`. It does not block your own routes, so check
+there if a second factor must be in place.

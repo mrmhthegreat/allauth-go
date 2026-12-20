@@ -1,0 +1,6 @@
+{{define "content"}}
+<p style="font-size:13px;margin-top:-8px">Store these codes somewhere safe. Each one signs you in once if you lose your device. <b>They are not shown again.</b></p>
+<pre style="background:#f1f3f5;padding:14px;border-radius:6px;text-align:center;font-size:15px;line-height:1.8">{{range .recovery_codes}}{{.}}
+{{end}}</pre>
+<p class="hint"><a href="{{.continue_url}}">I have saved my codes</a></p>
+{{end}}

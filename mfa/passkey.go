@@ -4,13 +4,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // webauthnUser adapts a stored user to the go-webauthn interface.
@@ -42,6 +44,12 @@ func (s *Service) buildWAUser(r *http.Request, u *core.User) (*webauthnUser, err
 			ID:              cid,
 			PublicKey:       pks[i].PublicKey,
 			AttestationType: pks[i].AttestationType,
+			// The library rejects a login whose backup eligibility differs
+			// from registration; synced passkeys always have it set.
+			Flags: webauthn.CredentialFlags{
+				BackupEligible: pks[i].BackupEligible,
+				BackupState:    pks[i].BackupState,
+			},
 			Authenticator: webauthn.Authenticator{
 				AAGUID:       parseAAGUID(pks[i].AAGUID),
 				SignCount:    pks[i].SignCount,
@@ -91,7 +99,7 @@ func (s *Service) webauthn() (*webauthn.WebAuthn, error) {
 // browser-side ceremony script.
 func (s *Service) PasskeysPage(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.Passkey.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("passkeys are disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	u := core.UserFromRequest(r)
@@ -105,13 +113,36 @@ func (s *Service) PasskeysPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Responder.Page(w, r, core.TplPasskeys, map[string]any{
-		"title":      "Passkeys",
-		"passkeys":   pks,
-		"api_begin":  s.Opts.APIPrefix + "/mfa/passkeys/register/begin",
-		"api_finish": s.Opts.APIPrefix + "/mfa/passkeys/register/finish",
-		"delete_url": s.Opts.HTMLPrefix + "/mfa/passkeys/delete",
-		"login_url":  s.Opts.HTMLPrefix + "/login",
+		"title":        "Passkeys",
+		"passkeys":     pks,
+		"register_url": s.Opts.HTMLPrefix + "/mfa/passkeys/register",
+		"delete_url":   s.Opts.HTMLPrefix + "/mfa/passkeys/delete",
+		"account_url":  s.Opts.HTMLPrefix + "/user",
 	})
+}
+
+// ceremony runs the checks shared by the four ceremony endpoints, which speak JSON
+// under both mounts (the embedded pages call them with fetch).
+func (s *Service) ceremony(w http.ResponseWriter, r *http.Request) (*webauthn.WebAuthn, bool) {
+	if !s.Opts.Passkey.Enabled {
+		s.jsonError(w, http.StatusNotFound, "passkeys are disabled")
+		return nil, false
+	}
+	if err := core.CSRFVerify(r); err != nil {
+		s.jsonError(w, http.StatusForbidden, "csrf verification failed")
+		return nil, false
+	}
+	wa, err := s.webauthn()
+	if err != nil {
+		s.internalError(w, err)
+		return nil, false
+	}
+	return wa, true
+}
+
+func (s *Service) internalError(w http.ResponseWriter, err error) {
+	log.Printf("allauth: passkey: %v", err)
+	s.jsonError(w, http.StatusInternalServerError, "something went wrong")
 }
 
 func (s *Service) jsonError(w http.ResponseWriter, status int, msg string) {
@@ -125,8 +156,8 @@ func (s *Service) jsonError(w http.ResponseWriter, status int, msg string) {
 
 // PasskeyRegisterBegin starts the attestation ceremony.
 func (s *Service) PasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
-	if !s.Opts.Passkey.Enabled {
-		s.jsonError(w, http.StatusNotFound, "passkeys are disabled")
+	wa, ok := s.ceremony(w, r)
+	if !ok {
 		return
 	}
 	u := core.UserFromRequest(r)
@@ -134,17 +165,15 @@ func (s *Service) PasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 		s.jsonError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	wa, err := s.webauthn()
-	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	wu, err := s.buildWAUser(r, u)
 	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
+		s.internalError(w, err)
 		return
 	}
-	options, sessionData, err := wa.BeginRegistration(wu)
+	options, sessionData, err := wa.BeginRegistration(wu,
+		// Login is usernameless, which needs a discoverable credential.
+		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
+		webauthn.WithExclusions(webauthn.Credentials(wu.creds).CredentialDescriptors()))
 	if err != nil {
 		s.jsonError(w, http.StatusBadRequest, err.Error())
 		return
@@ -158,8 +187,8 @@ func (s *Service) PasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 
 // PasskeyRegisterFinish stores the new credential.
 func (s *Service) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
-	if !s.Opts.Passkey.Enabled {
-		s.jsonError(w, http.StatusNotFound, "passkeys are disabled")
+	wa, ok := s.ceremony(w, r)
+	if !ok {
 		return
 	}
 	u := core.UserFromRequest(r)
@@ -173,6 +202,7 @@ func (s *Service) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		s.jsonError(w, http.StatusBadRequest, "no registration in progress")
 		return
 	}
+	sess.Unset(core.SessWebAuthnReg) // challenges are single-use
 	var sd webauthn.SessionData
 	if err := json.Unmarshal([]byte(raw), &sd); err != nil {
 		s.jsonError(w, http.StatusBadRequest, "session data corrupted")
@@ -183,14 +213,9 @@ func (s *Service) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		s.jsonError(w, http.StatusBadRequest, "invalid attestation: "+err.Error())
 		return
 	}
-	wa, err := s.webauthn()
-	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	wu, err := s.buildWAUser(r, u)
 	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
+		s.internalError(w, err)
 		return
 	}
 	cred, err := wa.CreateCredential(wu, sd, parsed)
@@ -198,7 +223,6 @@ func (s *Service) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		s.jsonError(w, http.StatusBadRequest, "registration failed: "+err.Error())
 		return
 	}
-	sess.Unset(core.SessWebAuthnReg)
 	pk := &core.Passkey{
 		ID:              core.GenerateToken(16),
 		UserID:          u.ID,
@@ -208,29 +232,41 @@ func (s *Service) PasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) 
 		AAGUID:          base64.RawStdEncoding.EncodeToString(cred.Authenticator.AAGUID[:]),
 		SignCount:       cred.Authenticator.SignCount,
 		CloneWarning:    cred.Authenticator.CloneWarning,
-		Name:            "WebAuthn",
+		BackupEligible:  cred.Flags.BackupEligible,
+		BackupState:     cred.Flags.BackupState,
+		Name:            passkeyName(r),
 		CreatedAt:       time.Now(),
 	}
 	if err := s.Store.CreatePasskey(r.Context(), pk); err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
+		s.internalError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "data": map[string]any{"passkey_id": pk.ID}})
 }
 
+// passkeyName reads the optional ?name= label; the body is the attestation.
+func passkeyName(r *http.Request) string {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		return "Passkey"
+	}
+	if rs := []rune(name); len(rs) > 60 {
+		name = string(rs[:60])
+	}
+	return name
+}
+
 // PasskeyLoginBegin starts a discoverable (usernameless) assertion.
 func (s *Service) PasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
-	if !s.Opts.Passkey.Enabled {
-		s.jsonError(w, http.StatusNotFound, "passkeys are disabled")
+	wa, ok := s.ceremony(w, r)
+	if !ok {
 		return
 	}
-	wa, err := s.webauthn()
-	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	options, sessionData, err := wa.BeginDiscoverableLogin()
+	options, sessionData, err := wa.BeginDiscoverableLogin(
+		// A passkey replaces password and second factor, so the device must
+		// verify the user (PIN, biometrics), not just their presence.
+		webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		s.jsonError(w, http.StatusBadRequest, err.Error())
 		return
@@ -244,8 +280,8 @@ func (s *Service) PasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 
 // PasskeyLoginFinish verifies the assertion and signs the user in.
 func (s *Service) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
-	if !s.Opts.Passkey.Enabled {
-		s.jsonError(w, http.StatusNotFound, "passkeys are disabled")
+	wa, ok := s.ceremony(w, r)
+	if !ok {
 		return
 	}
 	sess := core.SessionFromRequest(r)
@@ -254,6 +290,7 @@ func (s *Service) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		s.jsonError(w, http.StatusBadRequest, "no login in progress")
 		return
 	}
+	sess.Unset(core.SessWebAuthnLogin) // challenges are single-use
 	var sd webauthn.SessionData
 	if err := json.Unmarshal([]byte(raw), &sd); err != nil {
 		s.jsonError(w, http.StatusBadRequest, "session data corrupted")
@@ -262,11 +299,6 @@ func (s *Service) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	parsed, err := protocol.ParseCredentialRequestResponseBody(r.Body)
 	if err != nil {
 		s.jsonError(w, http.StatusBadRequest, "invalid assertion: "+err.Error())
-		return
-	}
-	wa, err := s.webauthn()
-	if err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	// Discover the user: prefer userHandle, else the credential id.
@@ -291,25 +323,23 @@ func (s *Service) PasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	pk.SignCount = cred.Authenticator.SignCount
 	pk.CloneWarning = cred.Authenticator.CloneWarning
+	pk.BackupState = cred.Flags.BackupState
 	pk.LastUsedAt = &now
 	_ = s.Store.UpdatePasskey(r.Context(), pk)
-	sess.Unset(core.SessWebAuthnLogin)
-	if s.CompleteLogin == nil {
-		s.jsonError(w, http.StatusInternalServerError, "login completer not wired")
+	res, err := s.completeLogin(w, r, sess, pk.UserID)
+	if err != nil {
+		s.internalError(w, err)
 		return
 	}
-	if err := s.CompleteLogin(w, r, sess, pk.UserID); err != nil {
-		s.jsonError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	sess = core.SessionFromRequest(r)
-	if u, err := s.Store.GetUser(r.Context(), sess.UserID); err == nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "user": u.Username})
+	u, err := s.Store.GetUser(r.Context(), pk.UserID)
+	if err != nil {
+		s.internalError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": "ok", "user": s.UserPayload(r.Context(), u), "redirect": res.Redirect,
+	})
 }
 
 func (s *Service) loadWAUserByID(r *http.Request, userID string) (*webauthnUser, error) {
@@ -323,7 +353,7 @@ func (s *Service) loadWAUserByID(r *http.Request, userID string) (*webauthnUser,
 // PasskeyDelete removes a credential.
 func (s *Service) PasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.Passkey.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("passkeys are disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {

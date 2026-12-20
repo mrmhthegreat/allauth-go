@@ -1,5 +1,5 @@
--- allauth-go sqlc schema (SQLite dialect; trivially portable to
--- Postgres/MySQL by adjusting column types).
+-- allauth-go sqlc schema (SQLite dialect). For Postgres or MySQL adjust
+-- the column types here and the placeholders in queries.sql.
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS passkeys (
     clone_warning INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
     created_at DATETIME NOT NULL,
-    last_used_at DATETIME
+    last_used_at DATETIME,
+    backup_eligible INTEGER NOT NULL DEFAULT 0,
+    backup_state INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/allauth-go/allauth-go"
-	"github.com/allauth-go/allauth-go/core"
-	"github.com/allauth-go/allauth-go/store/mem"
+	"github.com/mrmhthegreat/allauth-go"
+	"github.com/mrmhthegreat/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/store/mem"
 )
 
 // MailCapture is a Mailer that records every message and exposes the
@@ -180,3 +180,6 @@ func (h *Harness) FormPost(pageURL, actionURL string, form url.Values) *http.Res
 	}
 	return h.Do("POST", actionURL, "application/x-www-form-urlencoded", form.Encode())
 }
+
+// NewStore returns an empty in-memory store.
+func NewStore() *mem.Store { return mem.New() }

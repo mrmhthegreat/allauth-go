@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/subtle"
 	"net/http"
 )
 
@@ -17,8 +18,9 @@ func CSRFToken(s *Session) string {
 
 // CSRFVerify enforces the token for browser-mode unsafe methods.
 // The token may arrive as the "csrf_token" form field or the
-// "X-CSRF-Token" header. JSON-mode requests are exempt (they rely on
-// SameSite=Lax cookies; see docs/security.md).
+// "X-CSRF-Token" header. JSON-mode requests are exempt: they rely on
+// SameSite=Lax cookies, and ParseForm only accepts application/json there,
+// which a foreign origin cannot send without a CORS preflight.
 func CSRFVerify(r *http.Request) error {
 	if ModeOf(r) == ModeJSON {
 		return nil
@@ -37,7 +39,7 @@ func CSRFVerify(r *http.Request) error {
 	if got == "" {
 		got = r.Header.Get("X-CSRF-Token")
 	}
-	if got == "" || got != want {
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 		return ErrCSRF
 	}
 	return nil

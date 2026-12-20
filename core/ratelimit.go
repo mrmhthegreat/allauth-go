@@ -23,6 +23,7 @@ type MemoryRateLimiter struct {
 	max     int
 	buckets map[string]*bucket
 	now     func() time.Time
+	swept   int64 // window in which stale buckets were last evicted
 }
 
 type bucket struct {
@@ -47,10 +48,11 @@ func (l *MemoryRateLimiter) Allow(key string) error {
 	id := now.UnixNano() / int64(l.window)
 	b, ok := l.buckets[key]
 	if !ok || b.windowID != id {
-		// opportunistically evict stale buckets
-		if len(l.buckets) > 10_000 {
+		// Evict stale buckets, at most once per window.
+		if len(l.buckets) > 10_000 && l.swept != id {
+			l.swept = id
 			for k, v := range l.buckets {
-				if v.windowID < id-4 {
+				if v.windowID != id {
 					delete(l.buckets, k)
 				}
 			}

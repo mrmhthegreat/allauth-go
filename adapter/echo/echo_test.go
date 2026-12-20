@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/allauth-go/allauth-go"
-	"github.com/allauth-go/allauth-go/store/mem"
+	"github.com/mrmhthegreat/allauth-go"
+	"github.com/mrmhthegreat/allauth-go/store/mem"
 )
 
 func TestEchoMountServesAuthPages(t *testing.T) {

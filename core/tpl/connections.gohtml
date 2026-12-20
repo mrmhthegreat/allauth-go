@@ -1,0 +1,14 @@
+{{define "content"}}
+<ul class="plain">
+{{range .connections}}
+<li><b>{{.Provider}}</b>
+<form class="inline" method="post" action="{{$.disconnect_url}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="provider" value="{{.Provider}}"><button class="btn-sm btn-danger" type="submit">Disconnect</button></form></li>
+{{else}}
+<li>No connected accounts yet.</li>
+{{end}}
+</ul>
+{{range .available}}
+<div style="margin-top:8px"><a href="{{.URL}}" style="display:block;text-align:center;padding:9px;border:1px solid var(--border);border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px">Connect {{.Name}}</a></div>
+{{end}}
+<p class="hint"><a href="{{.account_url}}">Back to your account</a></p>
+{{end}}

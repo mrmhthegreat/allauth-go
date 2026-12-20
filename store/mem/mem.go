@@ -4,11 +4,14 @@
 package mem
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // Store implements core.Storer with maps guarded by a RWMutex.
@@ -17,7 +20,6 @@ type Store struct {
 	users          map[string]*core.User
 	username       map[string]string // username -> user id
 	emails         map[string]*core.EmailAddress
-	emailIDs       map[string]string // id -> email
 	emailIdx       map[string]string // email -> email id (unique across users)
 	socials        map[string]*core.SocialAccount
 	socialIx       map[string]string // provider:uid -> id
@@ -36,7 +38,6 @@ func New() *Store {
 		users:          map[string]*core.User{},
 		username:       map[string]string{},
 		emails:         map[string]*core.EmailAddress{},
-		emailIDs:       map[string]string{},
 		emailIdx:       map[string]string{},
 		socials:        map[string]*core.SocialAccount{},
 		socialIx:       map[string]string{},
@@ -52,13 +53,40 @@ func New() *Store {
 
 var _ core.Storer = (*Store)(nil)
 
+// Rows are copied on the way in and out: callers keep mutating their
+// structs, and sharing them with other requests would be a data race.
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func clone[T any](v *T) *T {
+	cp := *v
+	return &cp
+}
+
+func cloneSession(s *core.Session) *core.Session {
+	cp := clone(s)
+	cp.Data = maps.Clone(s.Data)
+	return cp
+}
+
+func cloneSocial(a *core.SocialAccount) *core.SocialAccount {
+	cp := clone(a)
+	cp.ExtraData = maps.Clone(a.ExtraData)
+	return cp
+}
+
 func (s *Store) CreateUser(_ context.Context, u *core.User) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, dup := s.username[u.Username]; dup {
 		return core.ErrDuplicateUsername
 	}
-	s.users[u.ID] = u
+	s.users[u.ID] = clone(u)
 	s.username[u.Username] = u.ID
 	return nil
 }
@@ -99,7 +127,7 @@ func (s *Store) UpdateUser(_ context.Context, u *core.User) error {
 		delete(s.username, old.Username)
 		s.username[u.Username] = u.ID
 	}
-	s.users[u.ID] = u
+	s.users[u.ID] = clone(u)
 	return nil
 }
 
@@ -121,8 +149,7 @@ func (s *Store) CreateEmail(_ context.Context, e *core.EmailAddress) error {
 	if _, dup := s.emailIdx[e.Email]; dup {
 		return core.ErrDuplicateEmail
 	}
-	s.emails[e.ID] = e
-	s.emailIDs[e.ID] = e.ID
+	s.emails[e.ID] = clone(e)
 	s.emailIdx[e.Email] = e.ID
 	return nil
 }
@@ -169,6 +196,12 @@ func (s *Store) GetEmailsForUser(_ context.Context, userID string) ([]core.Email
 			out = append(out, *e)
 		}
 	}
+	slices.SortFunc(out, func(a, b core.EmailAddress) int { // primary first, then oldest
+		if a.Primary != b.Primary {
+			return cmp.Compare(btoi(b.Primary), btoi(a.Primary))
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
 	return out, nil
 }
 
@@ -186,7 +219,7 @@ func (s *Store) UpdateEmail(_ context.Context, e *core.EmailAddress) error {
 		delete(s.emailIdx, old.Email)
 		s.emailIdx[e.Email] = e.ID
 	}
-	s.emails[e.ID] = e
+	s.emails[e.ID] = clone(e)
 	return nil
 }
 
@@ -198,7 +231,6 @@ func (s *Store) DeleteEmail(_ context.Context, id string) error {
 		return core.ErrEmailNotFound
 	}
 	delete(s.emails, id)
-	delete(s.emailIDs, id)
 	delete(s.emailIdx, e.Email)
 	return nil
 }
@@ -212,8 +244,7 @@ func (s *Store) GetSocialAccount(_ context.Context, provider, uid string) (*core
 	if !ok {
 		return nil, core.ErrSocialNotFound
 	}
-	cp := *s.socials[id]
-	return &cp, nil
+	return cloneSocial(s.socials[id]), nil
 }
 
 func (s *Store) GetSocialAccountsForUser(_ context.Context, userID string) ([]core.SocialAccount, error) {
@@ -222,7 +253,7 @@ func (s *Store) GetSocialAccountsForUser(_ context.Context, userID string) ([]co
 	out := []core.SocialAccount{}
 	for _, a := range s.socials {
 		if a.UserID == userID {
-			out = append(out, *a)
+			out = append(out, *cloneSocial(a))
 		}
 	}
 	return out, nil
@@ -235,7 +266,7 @@ func (s *Store) CreateSocialAccount(_ context.Context, a *core.SocialAccount) er
 	if _, dup := s.socialIx[key]; dup {
 		return core.ErrSocialExists
 	}
-	s.socials[a.ID] = a
+	s.socials[a.ID] = cloneSocial(a)
 	s.socialIx[key] = a.ID
 	return nil
 }
@@ -246,7 +277,7 @@ func (s *Store) UpdateSocialAccount(_ context.Context, a *core.SocialAccount) er
 	if _, ok := s.socials[a.ID]; !ok {
 		return core.ErrSocialNotFound
 	}
-	s.socials[a.ID] = a
+	s.socials[a.ID] = cloneSocial(a)
 	return nil
 }
 
@@ -265,7 +296,7 @@ func (s *Store) DeleteSocialAccount(_ context.Context, id string) error {
 func (s *Store) CreateToken(_ context.Context, t *core.Token) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tokens[t.Key] = t
+	s.tokens[t.Key] = clone(t)
 	return nil
 }
 
@@ -301,7 +332,7 @@ func (s *Store) DeleteTokensForUser(_ context.Context, userID, kind string) erro
 func (s *Store) CreateSession(_ context.Context, sess *core.Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[sess.ID] = sess
+	s.sessions[sess.ID] = cloneSession(sess)
 	return nil
 }
 
@@ -312,20 +343,17 @@ func (s *Store) GetSession(_ context.Context, id string) (*core.Session, error) 
 	if !ok {
 		return nil, core.ErrSessionNotFound
 	}
-	cp := *sess
-	if sess.Data != nil {
-		cp.Data = map[string]string{}
-		for k, v := range sess.Data {
-			cp.Data[k] = v
-		}
-	}
-	return &cp, nil
+	return cloneSession(sess), nil
 }
 
 func (s *Store) UpdateSession(_ context.Context, sess *core.Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[sess.ID] = sess
+	if _, ok := s.sessions[sess.ID]; !ok {
+		// Never recreate: the session may have been revoked mid-request.
+		return core.ErrSessionNotFound
+	}
+	s.sessions[sess.ID] = cloneSession(sess)
 	return nil
 }
 
@@ -342,9 +370,10 @@ func (s *Store) GetSessionsForUser(_ context.Context, userID string) ([]core.Ses
 	out := []core.Session{}
 	for _, sess := range s.sessions {
 		if sess.UserID == userID {
-			out = append(out, *sess)
+			out = append(out, *cloneSession(sess))
 		}
 	}
+	slices.SortFunc(out, func(a, b core.Session) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return out, nil
 }
 
@@ -362,7 +391,7 @@ func (s *Store) DeleteSessionsForUser(_ context.Context, userID string) error {
 func (s *Store) UpsertTOTP(_ context.Context, t *core.TOTP) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.totps[t.UserID] = t
+	s.totps[t.UserID] = clone(t)
 	return nil
 }
 
@@ -392,6 +421,8 @@ func (s *Store) CreateRecoveryCodes(_ context.Context, userID string, hashes []s
 			ID:       core.GenerateToken(16),
 			UserID:   userID,
 			CodeHash: h,
+
+			CreatedAt: time.Now(),
 		}
 	}
 	return nil
@@ -413,7 +444,7 @@ func (s *Store) MarkRecoveryCodeUsed(_ context.Context, id string, at time.Time)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, rc := range s.recovery {
-		if rc.ID == id {
+		if rc.ID == id && rc.UsedAt == nil {
 			rc.UsedAt = &at
 			return nil
 		}
@@ -435,6 +466,7 @@ func (s *Store) DeleteRecoveryCodes(_ context.Context, userID string) error {
 func (s *Store) CreatePasskey(_ context.Context, p *core.Passkey) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p = clone(p)
 	s.passkeys[p.CredentialID] = p
 	s.passkeyIDs[p.ID] = p.CredentialID
 	s.passkeysByUser[p.UserID] = append(s.passkeysByUser[p.UserID], p)
@@ -468,6 +500,7 @@ func (s *Store) UpdatePasskey(_ context.Context, p *core.Passkey) error {
 	if _, ok := s.passkeys[p.CredentialID]; !ok {
 		return core.ErrPasskeyNotFound
 	}
+	p = clone(p)
 	s.passkeys[p.CredentialID] = p
 	for i, existing := range s.passkeysByUser[p.UserID] {
 		if existing.CredentialID == p.CredentialID {

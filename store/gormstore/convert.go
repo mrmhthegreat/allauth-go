@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // Map is a JSON-backed map column (works on SQLite/Postgres/MySQL text
@@ -97,6 +97,7 @@ func passkeyOut(row Passkey) *core.Passkey {
 		PublicKey: row.PublicKey, AttestationType: row.AttestationType,
 		Transport: row.Transport, AAGUID: row.AAGUID,
 		SignCount: row.SignCount, CloneWarning: row.CloneWarning,
+		BackupEligible: row.BackupEligible, BackupState: row.BackupState,
 		Name: row.Name, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt,
 	}
 }

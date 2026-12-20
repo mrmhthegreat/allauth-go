@@ -1,17 +1,16 @@
 package account
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // SignupPage renders the registration form.
 func (s *Service) SignupPage(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.SignupEnabled {
-		s.Responder.Error(w, r, core.WithStatus(403, fmt.Errorf("sign-up is disabled")))
+		s.Responder.Error(w, r, core.WithStatus(403, core.NewValidation("", "signup_disabled", "Sign-up is disabled.")))
 		return
 	}
 	if u := s.currentUser(r); u != nil {
@@ -19,16 +18,17 @@ func (s *Service) SignupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Responder.Page(w, r, core.TplSignup, map[string]any{
-		"title":     "Sign up",
-		"action":    s.path("/signup"),
-		"login_url": s.path("/login"),
+		"title":            "Sign up",
+		"action":           withNext(r, s.path("/signup")),
+		"login_url":        withNext(r, s.path("/login")),
+		"social_providers": s.socialProviders(r),
 	})
 }
 
 // SignupSubmit processes registration.
 func (s *Service) SignupSubmit(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.SignupEnabled {
-		s.Responder.Error(w, r, core.WithStatus(403, fmt.Errorf("sign-up is disabled")))
+		s.Responder.Error(w, r, core.WithStatus(403, core.NewValidation("", "signup_disabled", "Sign-up is disabled.")))
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {
@@ -42,63 +42,48 @@ func (s *Service) SignupSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	username := form.String("username")
 	email := core.NormalizeEmail(form.String("email"))
-	password := form.String("password")
+	password := form.Secret("password")
 
+	if err := s.Opts.RateLimiter.Allow("signup:" + s.clientKey(r) + ":" + email); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
+	if password == "" { // CreateUser allows this for social accounts only
+		s.Responder.Error(w, r, core.NewValidation("password", "required", "Choose a password."))
+		return
+	}
 	u, err := s.CreateUser(r.Context(), username, email, password)
 	if err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
 
-	var loginHappened bool
-	switch s.Opts.EmailVerification {
-	case core.VerificationNone:
-		loginHappened = true
-	case core.VerificationOptional:
-		s.sendVerificationEmail(r, u.ID, email)
-		loginHappened = true
-	default: // mandatory
-		s.sendVerificationEmail(r, u.ID, email)
+	if s.Opts.EmailVerification != core.VerificationNone {
+		s.SendVerificationEmail(r.Context(), u.ID, email)
 	}
-
-	if loginHappened {
-		sess := core.SessionFromRequest(r)
-		if _, err := s.FinishLogin(w, r, sess, u.ID); err != nil {
-			s.Responder.Error(w, r, err)
-			return
-		}
-	}
-	if s.Opts.MFA.ForceMFA && s.Opts.MFA.Enabled {
-		s.Responder.OK(w, r, s.path("/mfa/totp/setup"), "Welcome! Please configure two-factor authentication.", map[string]any{
-			"user": s.userPayload(r, u), "mfa_required": !loginHappened,
+	if s.Opts.EmailVerification == core.VerificationMandatory {
+		s.Responder.Created(w, r, s.path("/login"), "Please confirm your email address to sign in.", map[string]any{
+			"user": nil, "verification_required": true,
 		})
 		return
 	}
-	if loginHappened {
-		s.Responder.Created(w, r, s.redirectWithNext(r, s.Opts.SignupRedirectURL), "Welcome!", map[string]any{
-			"user": s.userPayload(r, u),
-		})
-		return
-	}
-	s.Responder.Created(w, r, s.path("/login"), "Please confirm your email address to sign in.", map[string]any{
-		"user": nil, "verification_required": true,
-	})
-}
-
-// sendVerificationEmail issues a confirm-email token and mails it.
-func (s *Service) sendVerificationEmail(r *http.Request, userID, email string) {
-	key, err := s.IssueToken(r.Context(), userID, core.TokenConfirmEmail, email, 3*24*time.Hour)
+	res, err := s.FinishLogin(w, r, core.SessionFromRequest(r), u.ID)
 	if err != nil {
+		s.Responder.Error(w, r, err)
 		return
 	}
-	link := s.Opts.BaseURL + s.path("/confirm-email") + "?token=" + key
-	subject := "[" + s.Opts.SiteName + "] Please confirm your email address"
-	body := "Hello,\n\nPlease confirm your email address by opening the link below within 3 days:\n\n" + link +
-		"\n\nIf you did not sign up, you can safely ignore this email.\n"
-	s.SendEmail(email, subject, body, map[string]any{"link": link, "email": email})
+	if core.ModeOf(r) == core.ModeJSON {
+		s.Responder.Created(w, r, "", "", s.loginPayload(r, u.ID, res))
+		return
+	}
+	if res.MFASetup {
+		s.Responder.Next(w, r, res.Redirect, "Welcome! Please set up two-factor authentication.", nil)
+		return
+	}
+	s.Responder.OK(w, r, s.Opts.SignupRedirectURL, "Welcome!", nil)
 }
 
-// ConfirmEmailGET confirms via a token: GET renders the confirm page /
+// ConfirmEmail confirms via a token: GET renders the confirm page /
 // JSON result. Token comes from ?token= or form body.
 func (s *Service) ConfirmEmail(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
@@ -135,7 +120,7 @@ func (s *Service) ConfirmEmail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if u := s.currentUser(r); u != nil && u.ID == t.UserID {
-		s.Responder.OK(w, r, s.redirectWithNext(r, s.Opts.LoginRedirectURL), "Your email address has been confirmed.", map[string]any{"user": s.userPayload(r, u)})
+		s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "Your email address has been confirmed.", map[string]any{"user": s.userPayload(r, u)})
 		return
 	}
 	s.Responder.OK(w, r, s.path("/login"), "Your email address has been confirmed. You can now sign in.", nil)
@@ -165,13 +150,13 @@ func (s *Service) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.NewValidation("email", "required", "Enter your email address."))
 		return
 	}
-	if err := s.Opts.RateLimiter.Allow("verify:" + clientKey(r) + ":" + email); err != nil {
+	if err := s.Opts.RateLimiter.Allow("verify:" + s.clientKey(r) + ":" + email); err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
 	if e, err := s.Store.FindEmail(r.Context(), email); err == nil {
 		if !e.Verified {
-			s.sendVerificationEmail(r, e.UserID, e.Email)
+			s.SendVerificationEmail(r.Context(), e.UserID, e.Email)
 		}
 	}
 	// Never reveal whether the address exists.

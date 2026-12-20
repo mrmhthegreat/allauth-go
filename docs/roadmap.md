@@ -4,8 +4,11 @@
 
 - SAML enterprise login (behind the same social.Provider seam)
 - Microsoft Entra ID provider
+- PKCE for the OAuth flows
+- TOTP replay protection
+- Ask for the password again before sensitive changes
 - Email domain allow/deny lists
-- Optional UI bundle (styled pages with QR codes for TOTP)
+- QR code on the TOTP setup page
 - Database-backed rate limiter
 
 ## v0.3 — medium term

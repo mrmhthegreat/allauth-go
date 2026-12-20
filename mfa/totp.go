@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/binary"
@@ -17,10 +16,9 @@ import (
 )
 
 const (
-	totpStep    = 30
-	totpDigits  = 6
-	totpDrift   = 1 // allow ±1 step of clock skew
-	totpSkewMax = 5
+	totpStep   = 30
+	totpDigits = 6
+	totpDrift  = 1 // allow ±1 step of clock skew
 )
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -96,6 +94,3 @@ func OTPAuthURL(issuer, accountName, secret string) string {
 	v.Set("period", fmt.Sprint(totpStep))
 	return "otpauth://totp/" + label + "?" + v.Encode()
 }
-
-// hashNothing keeps sha256 imported for future algorithms.
-var _ = sha256.New

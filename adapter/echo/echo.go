@@ -1,13 +1,13 @@
 // Package echoadapter mounts an allauth-go handler into an Echo router.
 //
 //	e := echo.New()
-//	allauthadapter.Mount(e, a)
+//	echoadapter.Mount(e, a)
 package echoadapter
 
 import (
 	"github.com/labstack/echo/v4"
 
-	"github.com/allauth-go/allauth-go"
+	"github.com/mrmhthegreat/allauth-go"
 )
 
 // Mount registers the allauth HTML and API routes on the Echo engine.

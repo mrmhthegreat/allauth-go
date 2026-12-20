@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"mime"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -65,10 +67,18 @@ func (m *SMTPMailer) Send(msg MailMessage) error {
 	if m.Username != "" {
 		auth = smtp.PlainAuth("", m.Username, m.Password, host)
 	}
+	// From may carry a display name; the SMTP envelope wants the bare address.
+	from, err := mail.ParseAddress(m.From)
+	if err != nil {
+		return fmt.Errorf("invalid From address %q: %w", m.From, err)
+	}
+	if strings.ContainsAny(msg.To, "\r\n") {
+		return fmt.Errorf("invalid recipient address")
+	}
 	buf := &bytes.Buffer{}
 	fmt.Fprintf(buf, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nDate: %s\r\n\r\n%s",
-		m.From, msg.To, msg.Subject, time.Now().Format(time.RFC1123Z), msg.Body)
-	return smtp.SendMail(addr, auth, m.From, []string{msg.To}, buf.Bytes())
+		from.String(), msg.To, mime.QEncoding.Encode("utf-8", msg.Subject), time.Now().Format(time.RFC1123Z), msg.Body)
+	return smtp.SendMail(addr, auth, from.Address, []string{msg.To}, buf.Bytes())
 }
 
 // TemplateMailer lets the application own all sending (queues, APIs).

@@ -1,9 +1,19 @@
 {{define "content"}}
+{{if .totp}}
 <p style="color:var(--muted);font-size:13px;margin-top:-8px">Enter a code from your authenticator app or one of your recovery codes.</p>
 <form method="post" action="{{.action}}">
 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 <label for="code">Authentication code</label>
-<input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus>
+<input type="text" id="code" name="code" autocomplete="one-time-code" required autofocus>
 <button type="submit">Verify</button>
 </form>
+{{end}}
+{{if .passkey}}
+<button id="passkey-btn" type="button">Use a passkey</button>
+<div id="passkey-err" class="flash-err" role="alert" style="margin-top:14px" hidden></div>
+<script>
+{{template "passkey_js" .}}
+onPasskeyClick("passkey-btn", async () => { location.href = (await passkeyLogin("{{.passkey_url}}")).redirect; });
+</script>
+{{end}}
 {{end}}
