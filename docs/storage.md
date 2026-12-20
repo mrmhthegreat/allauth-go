@@ -1,90 +1,104 @@
-# Storage backends
+# Storage
 
-All backends implement `core.Storer` (user, email, social, token,
-session and MFA sub-interfaces). Swap freely — the rest of the library
-never knows which one you use.
+Users, sessions and everything else are stored through one interface,
+`core.Storer`. Three implementations are included.
 
-## mem — in-memory
+| Package | Databases | Use it for |
+| --- | --- | --- |
+| `store/gormstore` | SQLite, Postgres, MySQL, SQL Server | Most apps, with or without GORM elsewhere |
+| `store/sqlcstore` | SQLite | Apps on `database/sql` |
+| `store/mem` | None | Tests and experiments. Data is lost on restart. |
+
+## GORM
+
+```go
+db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+if err != nil {
+	log.Fatal(err)
+}
+store, err := gormstore.New(db) // creates or updates the tables
+```
+
+To manage migrations yourself, use `gormstore.NewWithoutMigration(db)`.
+
+The automated tests run on SQLite. Test your own flows when you use another
+database.
+
+!!! warning "Table names"
+    The tables have plain names such as `users` and `sessions`. If your
+    database already has a `users` table, give allauth-go its own `*gorm.DB`
+    with a prefix, so that the migration leaves yours alone:
+
+    ```go
+    db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+    	NamingStrategy: schema.NamingStrategy{TablePrefix: "auth_"},
+    })
+    ```
+
+## sqlc
+
+```go
+db, err := sql.Open("sqlite", "app.db")
+if err != nil {
+	log.Fatal(err)
+}
+if err := sqlcstore.Migrate(db); err != nil { // creates or updates the tables
+	log.Fatal(err)
+}
+store := sqlcstore.NewStore(db)
+```
+
+The generated code is part of the package, so you do not need the `sqlc`
+tool. The SQL is written for SQLite; use GORM for Postgres and MySQL.
+
+## In memory
 
 ```go
 store := mem.New()
 ```
 
-For tests and single-instance prototypes. Everything is lost on
-restart; sessions survive only within the process.
+## Your own backend
 
-## gormstore — GORM
-
-```go
-db, _ := gorm.Open(postgres.Open(dsn), &gorm.Config{})
-store, _ := gormstore.New(db)          // + AutoMigrate
-// or gormstore.NewWithoutMigration(db) if you manage migrations yourself
-```
-
-Works with the SQLite, Postgres, MySQL and SQL Server drivers; the test
-suite runs on SQLite. Models live in the package; JSON columns
-(`extra_data`, session `data`) use a small Valuer/Scanner type — no
-driver-specific types.
-
-!!! warning "Table names"
-    The tables are called `users`, `sessions`, `tokens` and so on. If your
-    database already has a `users` table, give allauth its own
-    `*gorm.DB` with a prefix, so that `AutoMigrate` does not touch yours:
-
-    ```go
-    db, _ := gorm.Open(postgres.Open(dsn), &gorm.Config{
-        NamingStrategy: schema.NamingStrategy{TablePrefix: "auth_"},
-    })
-    ```
-
-## sqlcstore — sqlc / SQLite
-
-```go
-db, _ := sql.Open("sqlite", "app.db")   // any SQLite driver
-sqlcstore.Migrate(db)                   // creates or upgrades the tables
-store := sqlcstore.NewStore(db)
-```
-
-The package contains `schema.sql`, `queries.sql` and `sqlc.yaml` plus a
-committed `generated.go` mirroring `sqlc generate` output — you do not
-need the sqlc binary. Change the SQL, regenerate with
-`sqlc generate -f sqlc.yaml`, and the store keeps working (or extend
-`store.go` if you add queries).
-
-The SQL is written for SQLite. Postgres and MySQL need other column types
-and placeholders; use `gormstore` there, or adapt the two `.sql` files.
-
-## Custom backend
-
-Embed `core.UnimplementedStorer` and implement what you need:
+Embed `core.UnimplementedStorer` and add the methods your features use.
+Methods you leave out return a 501 error.
 
 ```go
 type MyStore struct {
-    core.UnimplementedStorer
-    // your fields
+	core.UnimplementedStorer
+	// your fields
 }
 
-func (s *MyStore) CreateUser(ctx context.Context, u *core.User) error { ... }
-// ... implement the rest of the methods you use.
+func (s *MyStore) CreateUser(ctx context.Context, u *core.User) error {
+	// ...
+}
 ```
 
-Unimplemented methods return a clear 501 error, so enabling a feature
-without support fails loudly instead of silently.
+The library relies on these rules:
 
-Rules the library relies on:
+- Return the errors defined in `core`, such as `core.ErrUserNotFound` and
+  `core.ErrDuplicateEmail`, not driver errors.
+- `UpdateSession` must not recreate a deleted session. Otherwise a running
+  request can undo "sign out other devices".
+- `MarkRecoveryCodeUsed` must fail when the code was already used.
+- Store `Passkey.BackupEligible` and `Passkey.BackupState`. Synced passkeys
+  cannot sign in without them.
+- Copy the values you receive. Do not keep the pointers.
 
-- Return the sentinel errors (`core.ErrUserNotFound`,
-  `core.ErrDuplicateEmail`, ...), not driver errors.
-- `UpdateSession` must not recreate a deleted session, otherwise signing
-  out other devices can be undone by a request in flight.
-- `MarkRecoveryCodeUsed` must fail for a code that is already used.
-- Do not keep the pointers you are given; copy the values.
+The full interface is in
+[`core/store.go`](https://github.com/mrmhthegreat/allauth-go/blob/main/core/store.go).
 
-## Data model
+## Tables
 
-Eight tables: `users`, `email_addresses` (unique per address, one
-primary per user), `social_accounts` (unique provider+uid), `tokens`
-(hashed keys, kinds: confirm-email / reset-password), `sessions`
-(server-side rows; cookie holds only the opaque ID), `totps`,
-`recovery_codes` (hashed), `passkeys` (credential id, public key, sign
-count). See `store/sqlcstore/schema.sql` for the canonical DDL.
+| Table | Content |
+| --- | --- |
+| `users` | Username, password hash, admin flag |
+| `email_addresses` | Addresses, each unique across all users |
+| `social_accounts` | Linked providers, unique per provider and user ID |
+| `tokens` | Hashes of confirmation and reset tokens |
+| `sessions` | Sessions, including those of anonymous visitors |
+| `totps` | Authenticator app secrets |
+| `recovery_codes` | Hashes of recovery codes |
+| `passkeys` | Public keys and counters |
+
+Column definitions are in
+[`schema.sql`](https://github.com/mrmhthegreat/allauth-go/blob/main/store/sqlcstore/schema.sql).

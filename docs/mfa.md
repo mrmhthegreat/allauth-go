@@ -1,62 +1,77 @@
-# MFA: TOTP, recovery codes, passkeys
+# Two-factor and passkeys
 
-## TOTP (authenticator apps)
+Both features are off by default:
 
-1. `GET /api/auth/mfa/totp/setup` (or `/accounts/mfa/totp/setup`)
-   returns a `secret` and an `otpauth://` URL for QR apps. The secret
-   is stored **unconfirmed** until first use.
-2. `POST /mfa/totp/activate` with a live `code` confirms enrollment and
-   issues **ten recovery codes**, shown once and stored hashed. Until
-   then the account has no second factor, and reloading the setup page
-   keeps the same secret.
-3. Login flow: password or social login OK → session enters `mfa_pending` state → the
-   user must supply a TOTP code or any unused recovery code.
+```go
+opts.MFA.Enabled = true     // authenticator apps and recovery codes
+opts.Passkey.Enabled = true // passkeys
+```
 
-Implementation is a dependency-free RFC 4226/6238 (HMAC-SHA1, 6 digits,
-30-second step, ±1 step drift tolerance), verified against the RFC 4226
-test vectors in the test suite.
+When a user has set up a second factor, every password and social login asks
+for it before the session starts.
+
+## Authenticator apps
+
+1. The user opens `/accounts/mfa/totp/setup` and adds the secret to their app.
+2. They enter a code to confirm. Until then, two-factor is not active.
+3. They receive ten recovery codes, which are shown once.
+
+Codes have six digits and change every 30 seconds. The previous and next code
+are accepted too, to allow for clocks that differ slightly.
+
+The built-in page shows the secret and an `otpauth://` address as text. To
+show a QR code, encode that address on
+[your own version of the page](templates.md).
 
 ## Recovery codes
 
-- Format `XXXXX-XXXXX`, alphabet without ambiguous characters.
-- Single-use, stored SHA-256-hashed, accepted with or without dashes,
-  case-insensitive.
-- `POST /mfa/recovery/regenerate` replaces the full set.
+A recovery code replaces the authenticator code when the user has lost their
+device. Each code works once. Users can generate a new set, which replaces
+the old one.
 
-## Passkeys (WebAuthn)
+## Passkeys
 
-Registration and login wrap `github.com/go-webauthn/webauthn`:
+Users add passkeys at `/accounts/mfa/passkeys`. A passkey then works in two
+ways:
 
-| Endpoint | Ceremony |
-| --- | --- |
-| `POST /mfa/passkeys/register/begin` / `finish` | attestation (signed in) |
-| `POST /mfa/passkeys/login/begin` / `finish` | discoverable assertion (no username) |
+- **Instead of the password:** "Sign in with a passkey" on the login page
+  needs no username, password or second factor.
+- **As the second factor** after a password or social login.
 
-Configure the relying party:
+Devices must check the user with a PIN or biometrics. Synced passkeys, such
+as those in iCloud Keychain or Google Password Manager, are supported.
+
+The domain and origin come from `BaseURL`. Set them yourself if your app runs
+on several subdomains:
 
 ```go
-opts.Passkey.Enabled = true
-opts.Passkey.RPID = "example.com"                      // no scheme/port
-opts.Passkey.RPOrigins = []string{"https://example.com"}
+opts.Passkey.RPID = "example.com" // no scheme or port
+opts.Passkey.RPOrigins = []string{
+	"https://app.example.com",
+	"https://admin.example.com",
+}
 ```
 
-The built-in login, two-factor and passkeys pages ship the browser-side ceremony script; SPAs
-call the four endpoints directly and pass the resulting
-`navigator.credentials` objects back as JSON.
+Browsers allow passkeys on HTTPS and on `http://localhost` only.
 
-Passkeys also satisfy the MFA gate: a password login with passkeys
-enrolled lists `"passkey"` among the available methods, and a passkey
-login replaces the password entirely. For that reason the device must
-verify the user (PIN or biometrics), and credentials are registered as
-discoverable.
+## Require a second factor
 
-Synced passkeys (iCloud Keychain, Google Password Manager) are supported.
-Custom stores must persist `Passkey.BackupEligible` and `BackupState`, or
-those logins fail.
+```go
+opts.MFA.Enabled = true
+opts.MFA.ForceMFA = true
+```
 
-## ForceMFA
+Users without a second factor are sent to the setup page after signup and
+after each login. JSON responses contain `"mfa_setup_required": true`.
 
-`opts.MFA.ForceMFA = true` sends users without a second factor to the
-TOTP setup page after signup and after each login. JSON responses carry
-`"mfa_setup_required": true`. It does not block your own routes, so check
-there if a second factor must be in place.
+!!! warning "This does not protect your own routes"
+    A user can leave the setup page and keep using the app. Where a second
+    factor is essential, check for it in your code:
+
+    ```go
+    methods, err := a.Account.SecondFactors(r.Context(), a.User(r).ID)
+    if err != nil || len(methods) == 0 {
+    	http.Redirect(w, r, "/accounts/mfa/totp/setup", http.StatusSeeOther)
+    	return
+    }
+    ```

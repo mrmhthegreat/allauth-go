@@ -1,5 +1,9 @@
 # Contributing
 
+Bug reports and pull requests are welcome. For larger changes, please open an
+issue first. Questions can go to
+[mrmhthegreat@gmail.com](mailto:mrmhthegreat@gmail.com).
+
 ```bash
 make check     # gofmt, go vet, all tests
 make docs      # preview the documentation

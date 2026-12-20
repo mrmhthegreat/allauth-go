@@ -84,7 +84,7 @@ type Storer interface {
 	MFAStore
 }
 
-// UnimplementedStorer panics with a clear message for every method. Embed
+// UnimplementedStorer returns a 501 error from every method. Embed
 // it in custom stores to satisfy the interface while implementing only
 // the parts you need.
 type UnimplementedStorer struct{}

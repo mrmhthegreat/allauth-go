@@ -1,81 +1,92 @@
-# Security notes
+# Security
 
-Read this before production. The design follows django-allauth's
-hardened defaults where applicable.
+This page describes how allauth-go protects accounts, and what it does not
+do. Read it before you use the library in production.
+
+!!! warning "No external audit yet"
+    The library has not been reviewed by an outside security firm. Get an
+    independent review before you use it for high-value accounts.
+
+## What happens at login
+
+Password and social logins follow the same steps:
+
+1. The password or the provider's answer is checked.
+2. If verification is mandatory, the email address must be confirmed.
+3. If the user has a second factor, it is asked for.
+4. The session gets a new ID, so an ID planted before the login is useless.
+
+A passkey login checks the passkey and then goes to step 4.
 
 ## Passwords
 
-- Argon2id (m=64MB, t=3, p=2), PHC-format hashes, constant-time
-  verification, per-user random salt. No plaintext ever persists.
-- Login takes the same time whether or not the account exists.
-- Minimum length 8 by default (adjust `PasswordMinLength`).
+Passwords are hashed with Argon2id (64 MB, 3 passes, 2 lanes) and a random
+salt. Login does the same amount of hashing whether or not the account
+exists.
 
 ## Tokens
 
-Email-verification and password-reset tokens are 256-bit random values.
-Only their SHA-256 hash is stored; consumption is delete-on-read;
-reset tokens expire after 1 hour, verification after 3 days. Password
-reset terminates **all** user sessions and other reset links, and a
-password change signs out every other session.
+Confirmation and reset tokens are random 256-bit values. Only their SHA-256
+hash is stored, and each works once. Reset links expire after one hour,
+confirmation links after three days.
 
 ## Sessions
 
-- Server-side rows; the cookie carries only an opaque 256-bit ID
-  (HttpOnly, SameSite=Lax, Secure by default).
-- **Session ID rotation on login and logout** (fixation defense).
-- Session table enables "sign out other devices".
+The cookie contains a random 256-bit ID. It is `HttpOnly`, `SameSite=Lax` and
+`Secure` by default. The ID changes at login and logout.
+
+The ID is stored as is, so treat the `sessions` table, and its backups, like
+passwords.
 
 ## CSRF
 
-Browser-mode unsafe methods require a per-session token (form field
-`csrf_token` or `X-CSRF-Token` header). JSON mode is exempt. It
-relies on SameSite=Lax cookies and accepts only `application/json`, which
-other origins cannot send without a CORS preflight. Do not answer
-preflights for origins you do not trust.
+Forms need a token from the session, in the `csrf_token` field or the
+`X-CSRF-Token` header. The JSON API accepts only `application/json`, which
+another site cannot send without a CORS preflight. Do not allow origins you
+do not trust.
 
 ## Rate limiting
 
-Login, reset requests, verification resends and MFA attempts are
-limited by an in-memory window limiter (10 attempts / 5 minutes by
-default). Login is keyed by client IP and identifier, so it does not stop
-a guess spread over many addresses. Second-factor attempts are keyed by
-user. For multi-instance deployments
-implement `core.RateLimiter` over Redis.
+Attempts are limited to 10 per five minutes by default. Login attempts are
+counted per client address and identifier, and second-factor codes per user.
 
-## Enumeration
+## Revealing accounts
 
-Password-reset and verification-resend endpoints answer identically
-whether or not the address exists. Signup does reveal that an address is
-taken.
+Password reset and confirmation requests give the same answer whether or not
+the address exists. Signup does tell people that an address is taken.
 
-## Social
+## Social login
 
-State parameter stored server-side in the session and validated on
-callback. Disconnect refuses to remove the account's last login method.
-A provider is linked to an existing account by email only when both the
-provider and the local account have verified the address. Social logins
-go through email verification and the second factor like any other.
+The `state` parameter is stored in the session and tied to one provider. An
+account is linked by email only when both sides have verified the address.
 
-## WebAuthn
+## Passkeys
 
-Attestation and assertion verification is delegated to
-`go-webauthn/webauthn` (a widely audited implementation). Origin and
-RPID checks come from `opts.Passkey`.
+Passkeys are checked by the
+[go-webauthn](https://github.com/go-webauthn/webauthn) library. Devices must
+verify the user, and each challenge works once.
 
 ## Known limits
 
-- The in-memory rate limiter and OIDC discovery cache are per-process.
-- A TOTP code can be used again within its validity window (about 90
-  seconds).
-- New recovery codes can be generated from any signed-in session, without
-  asking for a code again.
-- SAML, email-domain deny-lists and admin tooling are not implemented.
-- Audit: like any auth library, get an independent security review
-  before handling high-value accounts. The code is deliberately small,
-  boring and readable to make that review easy.
+- Login limits are per address and account. They do not stop a guess spread
+  over many addresses.
+- The built-in rate limiter counts per process. See
+  [more than one instance](production.md#more-than-one-instance).
+- Password reset sends the email during the request, so response times can
+  reveal that an address exists. [Use a queue](email.md#an-email-api-or-a-queue)
+  to avoid it.
+- An authenticator code can be used again while it is valid, about 90
+  seconds.
+- New recovery codes can be generated from any signed-in session, without a
+  code or password.
+- Authenticator secrets are stored unencrypted, because the server needs them
+  to check codes.
+- `ForceMFA` does not block your own routes.
+- OAuth logins do not use PKCE yet.
 
-## Reporting a vulnerability
+## Report a vulnerability
 
-Please report privately through
-[GitHub security advisories](https://github.com/mrmhthegreat/allauth-go/security/advisories/new),
-not in a public issue.
+Do not open a public issue. Use
+[GitHub security advisories](https://github.com/mrmhthegreat/allauth-go/security/advisories/new)
+or write to [mrmhthegreat@gmail.com](mailto:mrmhthegreat@gmail.com). Include
+the version, your configuration without secrets, and steps to reproduce.

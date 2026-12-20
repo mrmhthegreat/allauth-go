@@ -1,32 +1,33 @@
 # Roadmap
 
-## v0.2 — near term
+Plans can change. To suggest or discuss a feature, open a
+[GitHub issue](https://github.com/mrmhthegreat/allauth-go/issues).
 
-- SAML enterprise login (behind the same social.Provider seam)
+## Version 0.2
+
+- SAML login
 - Microsoft Entra ID provider
-- PKCE for the OAuth flows
-- TOTP replay protection
-- Ask for the password again before sensitive changes
-- Email domain allow/deny lists
-- QR code on the TOTP setup page
-- Database-backed rate limiter
+- PKCE for OAuth logins
+- Replay protection for authenticator codes
+- Password check before sensitive changes
+- Allowed and blocked email domains
+- QR code on the authenticator setup page
+- Rate limiter backed by the database
 
-## v0.3 — medium term
+## Version 0.3
 
-- WebAuthn PRF / conditional mediation (autofill UI)
-- Device-management API (rename/kill individual sessions)
-- Account email change flow (double opt-in)
-- i18n of embedded templates
+- Passkey suggestions in the login field
+- Rename sessions and end them one by one
+- Email address change with confirmation
+- Translated pages
 
-## v1.0
+## Version 1.0
 
 - External security audit
-- Semantic versioning + deprecation policy
-- Split adapter modules (optional downloads) if the dependency
-  footprint bothers users
+- Stable API with a deprecation policy
+- Adapters as separate modules, to reduce dependencies
 
-## Non-goals
+## Not planned
 
-- Becoming a framework. allauth-go stays a library of http handlers.
-- Shipping a UI framework. The embedded templates are intentionally
-  minimal and replaceable.
+- A web framework. allauth-go remains a set of HTTP handlers.
+- A component library. The built-in pages stay simple and replaceable.

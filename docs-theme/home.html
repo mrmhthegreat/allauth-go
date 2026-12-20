@@ -2,15 +2,16 @@
 {% block tabs %}{{ super() }}
 <div class="home">
 <section class="hero"><div class="in">
-  <h1>Everything behind the <span style="white-space:nowrap">sign-in</span> button, for Go</h1>
-  <p class="lede">allauth-go adds signup, login, email verification, password reset, social login, two-factor and passkeys to your app. It is a plain <code>http.Handler</code> and stores users in your own database.</p>
-  <div class="go">
-    <a class="btn" href="getting-started/">Get started</a>
-    <button class="get" type="button" data-copy="go get github.com/mrmhthegreat/allauth-go">go get github.com/mrmhthegreat/allauth-go</button>
+  <div class="intro">
+    <h1>Everything behind the <span style="white-space:nowrap">sign-in</span> button, for Go</h1>
+    <p class="lede">allauth-go adds signup, login, email verification, password reset, social login, two-factor and passkeys to your app. It is a plain <code>http.Handler</code> and stores users in your own database.</p>
+    <div class="go">
+      <a class="btn" href="getting-started/">Get started</a>
+      <button class="get" type="button" data-copy="go get github.com/mrmhthegreat/allauth-go">go get github.com/mrmhthegreat/allauth-go</button>
+    </div>
   </div>
-  <div class="demo">
-    <div>
-      <h2>Switch lines on and off to see the page your users get</h2>
+  <div class="code">
+      <h2>Switch lines on and off to change the page</h2>
       <div class="lines">
         <span class="fixed">opts := allauth.DefaultConfig()</span>
         <button type="button" aria-pressed="true" data-t="username">opts.AuthMethod = core.AuthMethodEmailOrUsername</button>
@@ -21,8 +22,8 @@
         <button type="button" aria-pressed="false" data-t="github">a.RegisterGitHub(id, secret)</button>
         <span class="fixed">http.Handle("/", a.Handler())</span>
       </div>
-    </div>
-    <div>
+  </div>
+  <div class="preview">
       <div class="card" role="img" aria-label="Preview of the sign-in page">
         <b class="t">Sign in</b>
         <label data-label>Email or username</label><div class="f"></div>
@@ -34,20 +35,19 @@
         <div class="b" data-on="github" hidden>Continue with GitHub</div>
         <p class="m"><span data-signup>Create an account &middot; </span>Forgot password?</p>
       </div>
-      <p>This is the built-in page. Replace any template, or skip them all and use the JSON API.</p>
-    </div>
+      <p>This is the built-in page. Replace any template, or use the JSON API with your own frontend.</p>
   </div>
 </div></section>
 
 <section class="sec"><div class="in">
   <h2>What is included</h2>
-  <p>The feature set follows <a href="https://docs.allauth.org/">django-allauth</a>. Your users get ready-made pages, and your own frontend can use the JSON API instead.</p>
+  <p>Your users get ready-made pages. Everything the pages do is also available as JSON.</p>
   <dl class="feat">
-    <dt>Accounts</dt><dd>Signup, login by email or username, email verification, several addresses per user, password reset and change, account deletion.</dd>
-    <dt>Social sign-in</dt><dd>Google, GitHub, Facebook, LinkedIn, and any OpenID Connect provider such as Auth0, Keycloak or Okta. Users can connect and disconnect providers.</dd>
-    <dt>Second factor</dt><dd>Authenticator apps, single-use recovery codes, and passkeys that work as a second factor or replace the password.</dd>
-    <dt>Sessions</dt><dd>Stored on the server, so you can list them and sign out other devices. Admins can impersonate a user if you allow it.</dd>
-    <dt>Storage</dt><dd>GORM for SQLite, Postgres, MySQL and SQL Server, sqlc for SQLite, memory for tests, or your own implementation of one interface.</dd>
+    <dt><a href="accounts/">Accounts</a></dt><dd>Signup, login by email or username, email verification, several addresses per user, password reset and change, account deletion.</dd>
+    <dt><a href="social/">Social login</a></dt><dd>Google, GitHub, Facebook, LinkedIn and any OpenID Connect provider. Users can connect and disconnect providers.</dd>
+    <dt><a href="mfa/">Two-factor</a></dt><dd>Authenticator apps, single-use recovery codes, and passkeys that work as a second factor or replace the password.</dd>
+    <dt><a href="accounts/#sessions">Sessions</a></dt><dd>Stored on the server, so users can see their devices and sign out the others.</dd>
+    <dt><a href="storage/">Storage</a></dt><dd>SQLite, Postgres, MySQL and SQL Server through GORM, SQLite through sqlc, or your own implementation of one interface.</dd>
   </dl>
 </div></section>
 
@@ -90,6 +90,18 @@ user := fiberadapter.User(c, a) // nil when signed out</pre>
     <li><b>The second factor is asked for</b>If the user has set up an authenticator app or a passkey.</li>
     <li><b>The session gets a new ID</b>An ID planted before the login is worthless afterwards.</li>
   </ol>
+</div></section>
+
+<section class="sec"><div class="in">
+  <h2>Documentation</h2>
+  <ul class="links">
+    <li><a href="getting-started/">Getting started</a>Build a working app with one file.</li>
+    <li><a href="configuration/">Configuration</a>Every option with its default.</li>
+    <li><a href="headless/">JSON API</a>Every endpoint, with error codes.</li>
+    <li><a href="templates/">Customizing the pages</a>Match them to your design.</li>
+    <li><a href="production/">Going to production</a>Proxies, several instances and cleanup.</li>
+    <li><a href="support/">Support</a>Report a bug or write to <a href="mailto:mrmhthegreat@gmail.com">mrmhthegreat@gmail.com</a>.</li>
+  </ul>
 </div></section>
 </div>
 <script>

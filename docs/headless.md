@@ -1,97 +1,167 @@
-# Headless JSON API
+# JSON API
 
-Every flow is available at `APIPrefix` (default `/api/auth`). The same
-handlers power the browser routes — the mode is decided by the mount.
-JSON requests skip the CSRF token, because they rely on `SameSite=Lax`
-cookies and must be sent as `Content-Type: application/json`. Form
-bodies get a 415. Browser POSTs require the `csrf_token` form field.
+Every flow is available as JSON under `APIPrefix`, `/api/auth` by default.
+Paths on this page are relative to it.
 
-## Envelope
+## Conventions
 
-Success: `{"status":"ok", ...fields}` with 200/201.
-Errors: `{"status":"error","errors":[{"param":"email","code":"unique","message":"..."}]}`
-with a matching HTTP status (400/401/403/404/409/415/429).
+- Send request bodies as `Content-Type: application/json`. Other types get a
+  415 error.
+- The login is kept in a cookie. Browser code must send it, for example with
+  `credentials: "include"`.
+- No CSRF token is needed.
 
-## Endpoints
+A successful response has status 200, or 201 after signup:
 
-### Local account
+```json
+{"status": "ok", "user": {"id": "...", "username": "jane"}}
+```
 
-| Method & path | Body | Notes |
-| --- | --- | --- |
-| POST `/signup` | `username, email, password` | 201; logs in unless verification is mandatory. |
-| POST `/login` | `login, password` | 200 + `user`, or `{mfa_required:true, methods:[...]}`, or 401. Adds `mfa_setup_required` when `ForceMFA` applies. |
-| POST `/logout` | – | Destroys the session. |
-| GET `/user` | – | Current user or `{"user":null}`. |
-| GET `/confirm-email?token=…` | – | Confirms the address. |
-| POST `/confirm-email/resend` | `email` | Rate limited, no enumeration. |
-| POST `/password/reset` | `email` | Always 200 (no enumeration). |
-| POST `/password/reset/confirm` | `token, new_password` | Single-use token; kills all sessions. |
-| POST `/password/change` | `current_password, new_password` | Auth required; signs out all other sessions. |
-| POST `/password/set` | `new_password` | Social-only accounts. |
+An error has a matching HTTP status and at least one entry in `errors`. Use
+`code` in your program and show `message` to people. `param` names the field,
+if there is one.
 
-### Email addresses
-
-| Method & path | Body |
-| --- | --- |
-| GET `/emails` | – |
-| POST `/emails/add` | `email` (sends confirmation) |
-| POST `/emails/primary` | `email` (must be verified) |
-| POST `/emails/remove` | `email` (not primary) |
-
-### Sessions
-
-| Method & path | Body |
-| --- | --- |
-| GET `/sessions` | – (each entry has `current`; IDs are not the cookie values) |
-| POST `/sessions/others` | – (signs out every other session) |
-
-### Social
-
-| Method & path | Notes |
-| --- | --- |
-| GET `/social/login/{provider}` | 303 to the provider (state in the session). |
-| GET `/social/login/{provider}/callback` | Provider redirects here; logs in / signs up. |
-| GET `/social/connections` | List connected providers. |
-| POST `/social/disconnect` | `{"provider":"google"}` with lockout guard. |
-
-Headless social flows: open the login URL in the system browser (or an
-in-app webview); the callback lands on the browser routes and redirects
-to `LoginRedirectURL`.
-
-### MFA
-
-| Method & path | Body | Notes |
-| --- | --- | --- |
-| GET `/mfa/authenticate` | – | Second-factor prompt state. |
-| POST `/mfa/authenticate` | `code` | TOTP or recovery code; completes login. |
-| GET `/mfa/totp/setup` | – | Returns `secret` + `otpauth_url`. |
-| POST `/mfa/totp/activate` | `code` | Returns ten `recovery_codes` (shown once). |
-| POST `/mfa/totp/disable` | `code` | |
-| POST `/mfa/recovery/regenerate` | – | New ten codes. |
-| GET `/mfa/passkeys` | – | List credentials. |
-| POST `/mfa/passkeys/register/begin` | `name` | WebAuthn options (auth required). |
-| POST `/mfa/passkeys/register/finish?name=…` | attestation JSON | Stores the credential under an optional label. |
-| POST `/mfa/passkeys/login/begin` | – | Discoverable (usernameless) options. |
-| POST `/mfa/passkeys/login/finish` | assertion JSON | Signs in; returns `user` and `redirect`. |
-| POST `/mfa/passkeys/delete` | `id` | |
+```json
+{
+  "status": "error",
+  "errors": [
+    {"param": "email", "code": "unique", "message": "This email address is already in use."}
+  ]
+}
+```
 
 ## Example
 
 ```bash
 API=http://localhost:8080/api/auth
 
+# Create an account. The session cookie is saved in "jar".
 curl -c jar -b jar -H 'Content-Type: application/json' $API/signup \
-  -d '{"username":"ali","email":"a@b.co","password":"correct-horse"}'
+  -d '{"username":"jane","email":"jane@example.com","password":"correct-horse"}'
 
-curl -c jar -b jar -H 'Content-Type: application/json' $API/login \
-  -d '{"login":"a@b.co","password":"correct-horse"}'
-
+# Show the current user.
 curl -b jar $API/user
+
+# Sign out, then sign in again.
+curl -c jar -b jar -X POST $API/logout
+curl -c jar -b jar -H 'Content-Type: application/json' $API/login \
+  -d '{"login":"jane@example.com","password":"correct-horse"}'
 ```
 
-## Without the built-in pages
+## Local account
 
-With `HTMLPrefix = ""`, set `PasswordResetURL` to a page of your frontend
-that reads `token` from the query string and posts it to
-`/password/reset/confirm`. Confirmation links work without extra setup:
-they open the JSON endpoint unless you set `EmailConfirmURL`.
+| Request | Body | Result |
+| --- | --- | --- |
+| `POST /signup` | `username`, `email`, `password` | Creates the account and signs in. With mandatory verification, `user` is `null` and `verification_required` is `true`. |
+| `POST /login` | `login`, `password` | `user`, or `mfa_required` with the available `methods`. |
+| `POST /logout` | | Ends the session. |
+| `GET /user` | | `user`, or `null` when signed out. |
+| `GET /confirm-email?token=` | | Confirms an address. |
+| `POST /confirm-email/resend` | `email` | Sends a new link. The answer is the same for unknown addresses. |
+| `POST /password/reset` | `email` | Sends a reset link. The answer is the same for unknown addresses. |
+| `GET /password/reset/confirm?token=` | | Checks that a reset link is still valid. |
+| `POST /password/reset/confirm` | `token`, `new_password` | Sets the password and ends all sessions. |
+| `POST /password/change` | `current_password`, `new_password` | Changes the password and ends all other sessions. |
+| `POST /password/set` | `new_password` | Adds a password to an account without one. |
+| `POST /delete` | `password` | Deletes the account. The password is not needed if the account has none. |
+
+## Email addresses
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /emails` | | `emails` |
+| `POST /emails/add` | `email` | Adds an address and sends a link. |
+| `POST /emails/primary` | `email` | Makes a verified address the primary one. |
+| `POST /emails/remove` | `email` | Removes an address that is not primary. |
+
+## Sessions
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /sessions` | | `sessions`. The one in use has `current: true`. |
+| `POST /sessions/others` | | Ends all other sessions. `signed_out` is the count. |
+
+## Social login
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /social/login/{provider}` | | Redirects to the provider. |
+| `GET /social/connections` | | `connections` |
+| `POST /social/disconnect` | `provider` | Disconnects a provider. |
+
+Open the login address as a page, not with `fetch`. The provider returns to
+the [callback URL](social.md#callback-url), and the built-in routes then send
+the browser to `LoginRedirectURL`. Without the built-in pages, the callback
+answers with JSON.
+
+## Two-factor
+
+When login answers with `mfa_required`, finish it with a code or a passkey:
+
+```json
+{"status": "ok", "mfa_required": true, "methods": ["totp", "passkey"]}
+```
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /mfa/authenticate` | | `methods` of the login in progress. |
+| `POST /mfa/authenticate` | `code` | Accepts an authenticator or recovery code and returns `user`. |
+| `GET /mfa/totp/setup` | | `secret` and `otpauth_url` |
+| `POST /mfa/totp/activate` | `code` | Turns two-factor on and returns `recovery_codes`. |
+| `POST /mfa/totp/disable` | `code` | Turns it off. Recovery codes are not accepted here. |
+| `POST /mfa/recovery/regenerate` | | New `recovery_codes` |
+
+## Passkeys
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /mfa/passkeys` | | `passkeys` |
+| `POST /mfa/passkeys/register/begin` | | `data.options` for `navigator.credentials.create()` |
+| `POST /mfa/passkeys/register/finish?name=` | the new credential | `data.passkey_id`. The name is optional. |
+| `POST /mfa/passkeys/login/begin` | | `data.options` for `navigator.credentials.get()` |
+| `POST /mfa/passkeys/login/finish` | the credential | `user` and `redirect` |
+| `POST /mfa/passkeys/delete` | `id` | Removes a passkey. |
+
+The options and credentials contain binary values encoded as base64url. The
+[built-in script](https://github.com/mrmhthegreat/allauth-go/blob/main/core/tpl/passkey_js.gohtml)
+shows the conversion.
+
+## Impersonation
+
+Available with `AllowImpersonation`, for users with `IsAdmin`.
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `POST /impersonate/start` | `user_id` | Continues as that user. |
+| `POST /impersonate/stop` | | Returns to the administrator. |
+
+## Error codes
+
+| Status | Codes |
+| --- | --- |
+| 400 | `required`, `invalid`, `min_length`, `unique`, `unverified`, `primary`, `already_set`, `already_enabled`, `totp_required`, `no_pending_login`, `last_login_method`, `token_expired`, `invalid_state`, `invalid_body` |
+| 401 | `invalid_credentials`, `not_authenticated`, `provider_error` |
+| 403 | `forbidden`, `signup_disabled` |
+| 404 | `not_found`, `token_not_found`, `disabled` |
+| 409 | `account_exists`, `social_exists`, `duplicate_email`, `duplicate_username` |
+| 415 | `unsupported_media_type` |
+| 429 | `rate_limited` |
+| 502 | `provider_unavailable` |
+
+Passkey ceremonies use the code `webauthn` with various statuses.
+
+## A separate frontend
+
+To use only the API, turn the built-in pages off and point the reset link to
+your frontend:
+
+```go
+opts.HTMLPrefix = ""
+opts.PasswordResetURL = "https://app.example.com/reset"
+opts.EmailConfirmURL = "https://app.example.com/confirm"
+```
+
+The frontend and the API must be on the same site, such as `app.example.com`
+and `api.example.com`, because the cookie uses `SameSite=Lax`. If their
+origins differ, add CORS headers that allow credentials, for your own
+frontend only. allauth-go does not send CORS headers.

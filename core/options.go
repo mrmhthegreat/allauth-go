@@ -13,7 +13,7 @@ import (
 // EmailVerificationMode controls the signup / login behavior.
 const (
 	// VerificationMandatory: users must click the confirmation link
-	// before they can log in (django-allauth "mandatory").
+	// before they can log in ("mandatory").
 	VerificationMandatory = "mandatory"
 	// VerificationOptional: users can log in immediately; the email is
 	// verified whenever they click the link ("optional").
@@ -134,7 +134,7 @@ type Deps struct {
 	Templates *TemplateRenderer
 }
 
-// DefaultOptions returns Options populated with allauth-like defaults.
+// DefaultOptions returns Options populated with the defaults.
 func DefaultOptions() Options {
 	return Options{
 		SiteName:                    "allauth-go",
@@ -274,7 +274,7 @@ func originOf(baseURL string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-// DefaultConfig returns Options with allauth-like defaults, a log mailer
+// DefaultConfig returns Options with the defaults, a log mailer
 // and an in-memory rate limiter.
 func DefaultConfig() Options {
 	o := DefaultOptions()

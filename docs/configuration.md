@@ -1,95 +1,99 @@
 # Configuration
 
-`allauth.New(opts, store)` takes a `core.Options` (aliased as
-`allauth.Config`). Start from `allauth.DefaultConfig()` and adjust:
+`allauth.New` takes an `allauth.Config`, which is another name for
+`core.Options`. Start from the defaults and change what you need:
 
 ```go
 opts := allauth.DefaultConfig()
 opts.SiteName = "My App"
+opts.BaseURL = "https://app.example.com"
+
+a, err := allauth.New(opts, store)
 ```
 
-## Identity & signup
+## General
 
-| Option | Default | Meaning |
+| Option | Default | Description |
+| --- | --- | --- |
+| `SiteName` | `"allauth-go"` | Name shown on pages, in emails and in authenticator apps. |
+| `BaseURL` | `""` | Public address, such as `https://app.example.com`. Needed for email links, social login and passkeys. |
+| `HTMLPrefix` | `"/accounts"` | Path of the built-in pages. `""` turns them off. |
+| `APIPrefix` | `"/api/auth"` | Path of the JSON API. `""` turns it off. |
+| `Templates` | built-in | File system with your own [templates](templates.md). |
+
+## Accounts
+
+| Option | Default | Description |
 | --- | --- | --- |
 | `SignupEnabled` | `true` | Allows new accounts, including first-time social logins. |
-| `EmailVerification` | `"optional"` | `"mandatory"` (confirm before login), `"optional"` (login immediately), `"none"` (auto-verify). |
+| `EmailVerification` | `"optional"` | `"mandatory"`, `"optional"` or `"none"`. See [email verification](accounts.md#email-verification). |
 | `AuthMethod` | `"email"` | `"email"`, `"username"` or `"email_or_username"`. |
-| `UsernameMinLength` | `3` | Signup validation. |
-| `PasswordMinLength` | `8` | Signup/reset/change validation. |
+| `UsernameMinLength` | `3` | Minimum username length. |
+| `PasswordMinLength` | `8` | Minimum password length. |
+| `AllowSocialAccountUnlinking` | `true` | Lets users disconnect a provider. |
+| `AllowImpersonation` | `false` | Adds the [impersonation](accounts.md#admin-impersonation) endpoints. |
 
-## URLs & redirects
+## Redirects
 
-| Option | Default | Meaning |
+These apply to the built-in pages. A `next` parameter that points to the same
+site takes precedence.
+
+| Option | Default | Description |
 | --- | --- | --- |
-| `BaseURL` | `""` | Absolute origin, e.g. `https://app.example`. Required for email links, social redirect URIs and passkeys. |
-| `HTMLPrefix` | `/accounts` | Browser routes. Set `""` to disable (headless-only deployments). |
-| `APIPrefix` | `/api/auth` | JSON routes. Set `""` for browser-only deployments. |
-| `LoginRedirectURL` / `LogoutRedirectURL` / `SignupRedirectURL` | `/` | Redirect destinations in browser mode; a same-site `next` parameter wins. |
-| `EmailConfirmURL` / `PasswordResetURL` | `""` | Pages of your own frontend to link from emails instead of the built-in ones. The token is added as `?token=`. |
+| `LoginRedirectURL` | `"/"` | Where to go after login. |
+| `LogoutRedirectURL` | `"/"` | Where to go after logout. |
+| `SignupRedirectURL` | `"/"` | Where to go after signup. |
 
-## Sessions & cookies
+## Sessions
 
-| Option | Default | Meaning |
+| Option | Default | Description |
 | --- | --- | --- |
-| `SessionLifetime` | `14d` | Session TTL (server-side rows + cookie). |
-| `SessionCookie` | `allauth_session` | Cookie name. |
-| `CookieSecure` | `true` | Secure flag. Set `false` only for local http development. |
-| `CookieDomain` | `""` | Optional cookie domain (subdomain-wide sessions). |
+| `SessionLifetime` | 14 days | How long a login lasts. |
+| `SessionCookie` | `"allauth_session"` | Cookie name. |
+| `CookieSecure` | `true` | Sends the cookie over HTTPS only. Use `false` only for `http://localhost`. |
+| `CookieDomain` | `""` | Set it to share the login across subdomains. |
 
 ## Email
 
-`opts.Mailer` defaults to a log mailer (verification links appear in
-your process log). For real delivery:
-
-```go
-opts.Mailer = core.NewSMTPMailer("smtp.example.com:587", "user", "pass", "no-reply@example.com")
-```
-
-Or capture messages for a queue:
-
-```go
-opts.Mailer = core.TemplateMailer(func(m core.MailMessage) error {
-    return myQueue.Publish(m)
-})
-```
+| Option | Default | Description |
+| --- | --- | --- |
+| `Mailer` | log | How [email is sent](email.md). |
+| `EmailConfirmURL` | `""` | Confirmation page of your own frontend. |
+| `PasswordResetURL` | `""` | Password reset page of your own frontend. |
 
 ## Rate limiting
 
-`opts.RateLimitWindow` (default 5m) and `opts.RateLimitMax` (default
-10) configure the built-in in-memory limiter applied to login, reset,
-verification-resend, signup, password and MFA attempts. Provide your own Redis-backed
-implementation via `core.RateLimiter` for multi-instance deployments.
+| Option | Default | Description |
+| --- | --- | --- |
+| `RateLimitMax` | `10` | Attempts allowed per window. |
+| `RateLimitWindow` | 5 minutes | Length of the window. |
+| `RateLimiter` | in memory | Replace it when you run [several instances](production.md#more-than-one-instance). |
+| `TrustProxyHeaders` | `false` | Reads the client address from `X-Forwarded-For`. See [reverse proxies](production.md#behind-a-reverse-proxy). |
 
-## MFA & passkeys
+The limit covers login, signup, password reset, confirmation emails, added
+addresses, password checks and second-factor codes.
 
-```go
-opts.MFA.Enabled = true        // TOTP + recovery code endpoints
-opts.MFA.ForceMFA = true       // send users without a second factor to setup
-opts.Passkey.Enabled = true
-opts.Passkey.RPID = "example.com"            // defaults to host of BaseURL
-opts.Passkey.RPOrigins = []string{"https://example.com"}
-```
+## Two-factor and passkeys
 
-## Templates
+| Option | Default | Description |
+| --- | --- | --- |
+| `MFA.Enabled` | `false` | Authenticator apps and recovery codes. |
+| `MFA.ForceMFA` | `false` | Sends users without a second factor to the setup page. See [its limits](mfa.md#require-a-second-factor). |
+| `Passkey.Enabled` | `false` | Passkeys. |
+| `Passkey.RPID` | host of `BaseURL` | Domain that passkeys belong to, without scheme or port. |
+| `Passkey.RPOrigins` | origin of `BaseURL` | Origins allowed to use them. |
+| `Passkey.RPName` | `SiteName` | Name shown by the device. |
 
-`opts.Templates` is an `fs.FS` with the same file names as
-[`core/tpl/*.gohtml`](https://github.com/mrmhthegreat/allauth-go/tree/main/core/tpl).
-Provide one file or all of them; missing files fall back to the embedded
-set. Each page template defines a `content` block rendered inside
-`base.gohtml`. Pages with passkey buttons also use the built-in
-`passkey_js` block.
-
-## Behind a reverse proxy
-
-`TrustProxyHeaders = true` takes the client IP for rate limiting and
-session records from `X-Forwarded-For`. It uses the **last** entry, the
-one your proxy appended. Leave it off when the app is reachable directly,
-because clients can forge the header.
+!!! warning "Choose `RPID` before launch"
+    Passkeys are bound to this domain. Existing passkeys stop working when it
+    changes.
 
 ## Validation
 
-`allauth.New` returns an error for settings that would weaken or break
-authentication silently: unknown `EmailVerification` or `AuthMethod`
-values, a relative `BaseURL`, equal prefixes, or passkeys without a
-relying party ID.
+`allauth.New` returns an error for:
+
+- an unknown `EmailVerification` or `AuthMethod`
+- a `BaseURL` that is not an absolute `http` or `https` address
+- identical `HTMLPrefix` and `APIPrefix`
+- passkeys without a `BaseURL` or `Passkey.RPID`
+- a template that does not parse
