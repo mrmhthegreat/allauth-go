@@ -2,7 +2,7 @@
 <table>
 <tr><th>Created</th><th>Device / IP</th></tr>
 {{range .sessions}}
-<tr><td>{{.CreatedAt.Format "Jan 2, 2006 15:04"}}</td><td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Agent}}">{{.IP}}</td></tr>
+<tr><td>{{.CreatedAt.Format "Jan 2, 2006 15:04"}}</td><td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Agent}}">{{.IP}}{{if .Current}} <span class="badge ok">this device</span>{{end}}</td></tr>
 {{end}}
 </table>
 <form method="post" action="{{.logout_others_url}}">

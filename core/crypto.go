@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -56,9 +57,22 @@ func VerifyPassword(hash, password string) bool {
 	if err != nil {
 		return false
 	}
+	if len(want) == 0 || t == 0 || p == 0 || p > 255 {
+		return false
+	}
 	got := argon2.IDKey([]byte(password), salt, t, m, uint8(p), uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
+
+var dummyHash = sync.OnceValue(func() string {
+	h, _ := HashPassword(GenerateToken(16))
+	return h
+})
+
+// FakeVerifyPassword spends the time of a real verification. Call it when
+// the account does not exist (or has no password) so that response times
+// do not reveal which addresses are registered.
+func FakeVerifyPassword(password string) { VerifyPassword(dummyHash(), password) }
 
 // HasPassword reports whether a user has a usable password.
 func HasPassword(hash string) bool { return hash != "" }

@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/allauth-go/allauth-go"
-	"github.com/allauth-go/allauth-go/core"
-	"github.com/allauth-go/allauth-go/internal/testutil"
+	"github.com/mrmhthegreat/allauth-go"
+	"github.com/mrmhthegreat/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/internal/testutil"
 )
 
 type apiResp struct {

@@ -34,6 +34,9 @@ var (
 	ErrForbidden            = errors.New("forbidden")
 	ErrCSRF                 = errors.New("csrf verification failed")
 	ErrMFARequired          = errors.New("mfa required")
+	ErrInvalidBody          = errors.New("invalid request body")
+	ErrUnsupportedMedia     = errors.New("content type must be application/json")
+	ErrDisabled             = errors.New("feature is disabled")
 )
 
 // FieldError is a validation failure bound to a form/JSON field.
@@ -130,8 +133,16 @@ func StatusOf(err error) int {
 		return 404
 	case errors.Is(err, ErrRateLimited):
 		return 429
-	case errors.Is(err, ErrTokenExpired):
+	case errors.Is(err, ErrTokenExpired), errors.Is(err, ErrInvalidState),
+		errors.Is(err, ErrInvalidBody):
 		return 400
+	case errors.Is(err, ErrDuplicateEmail), errors.Is(err, ErrDuplicateUsername),
+		errors.Is(err, ErrSocialExists):
+		return 409
+	case errors.Is(err, ErrUnsupportedMedia):
+		return 415
+	case errors.Is(err, ErrDisabled):
+		return 404
 	}
 	var ve *ValidationError
 	if errors.As(err, &ve) {

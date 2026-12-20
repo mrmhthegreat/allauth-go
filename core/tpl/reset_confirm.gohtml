@@ -3,7 +3,7 @@
 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 <input type="hidden" name="token" value="{{.token}}">
 <label for="new">New password</label>
-<input type="password" id="new" name="new_password" required autofocus>
+<input type="password" id="new" name="new_password" autocomplete="new-password" required autofocus>
 <button type="submit">Reset password</button>
 </form>
 {{end}}

@@ -11,10 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/allauth-go/allauth-go/core"
-	"github.com/allauth-go/allauth-go/internal/testutil"
-	"github.com/allauth-go/allauth-go/mfa"
-	"github.com/allauth-go/allauth-go/social"
+	"github.com/mrmhthegreat/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/internal/testutil"
+	"github.com/mrmhthegreat/allauth-go/mfa"
+	"github.com/mrmhthegreat/allauth-go/social"
 )
 
 // fakeProvider is a fully controllable social.Provider for tests.

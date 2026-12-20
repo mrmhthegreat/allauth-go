@@ -1,11 +1,20 @@
 # allauth-go
 
+[![CI](https://github.com/mrmhthegreat/allauth-go/actions/workflows/ci.yml/badge.svg)](https://github.com/mrmhthegreat/allauth-go/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/mrmhthegreat/allauth-go.svg)](https://pkg.go.dev/github.com/mrmhthegreat/allauth-go)
+
+[Documentation](https://mrmhthegreat.github.io/allauth-go/)
+
 **Integrated authentication for Go, in the spirit of [django-allauth](https://docs.allauth.org/).**
 Local accounts, social login, MFA and passkeys — one library, any framework, any database.
 
 ```go
 a, _ := allauth.New(opts, store)
 http.Handle("/", a.Handler())          // net/http, Gin, Echo, Chi, Fiber...
+```
+
+```bash
+go get github.com/mrmhthegreat/allauth-go
 ```
 
 ## Why
@@ -52,14 +61,14 @@ it into your stack.
 | | Status |
 | --- | --- |
 | net/http (stdlib) | ✅ native — `a.Handler()` |
-| Gin | ✅ `adapter/ginadapter` |
-| Echo | ✅ `adapter/echoadapter` |
-| Chi | ✅ `adapter/chiadapter` |
-| Fiber | ✅ `adapter/fiberadapter` (via gofiber/adaptor) |
+| Gin | ✅ `adapter/gin` |
+| Echo | ✅ `adapter/echo` |
+| Chi | ✅ `adapter/chi` |
+| Fiber | ✅ `adapter/fiber` (via gofiber/adaptor) |
 | | |
 | In-memory | ✅ `store/mem` (tests, single instance) |
 | GORM (SQLite/Postgres/MySQL/SQLServer) | ✅ `store/gormstore` |
-| sqlc / database/sql | ✅ `store/sqlcstore` (schema + queries + generated code committed) |
+| sqlc (SQLite) | ✅ `store/sqlcstore` (schema + queries + generated code committed) |
 | Custom backend | ✅ implement `core.Storer` (~30 methods; embed `core.UnimplementedStorer` and override what you need) |
 
 ## Quickstart (Gin + GORM + SQLite)
@@ -71,10 +80,10 @@ import (
     "github.com/gin-gonic/gin"
     "github.com/glebarez/sqlite"
 
-    ginadapter "github.com/allauth-go/allauth-go/adapter/gin"
-    "github.com/allauth-go/allauth-go"
-    "github.com/allauth-go/allauth-go/core"
-    "github.com/allauth-go/allauth-go/store/gormstore"
+    ginadapter "github.com/mrmhthegreat/allauth-go/adapter/gin"
+    "github.com/mrmhthegreat/allauth-go"
+    "github.com/mrmhthegreat/allauth-go/core"
+    "github.com/mrmhthegreat/allauth-go/store/gormstore"
     "gorm.io/gorm"
 )
 
@@ -84,7 +93,8 @@ func main() {
 
     opts := allauth.DefaultConfig()
     opts.SiteName = "My App"
-    opts.BaseURL = "https://myapp.example"     // used for email links + social redirects
+    opts.BaseURL = "http://localhost:8080"     // used for email links + social redirects
+    opts.CookieSecure = false                  // only for http://localhost
     opts.AuthMethod = core.AuthMethodEmailOrUsername
     opts.MFA.Enabled = true
     opts.Passkey.Enabled = true                // RPID/origins derive from BaseURL
@@ -98,8 +108,10 @@ func main() {
     r := gin.Default()
     ginadapter.Mount(r, a)
 
-    // Protect your own routes with the session middleware.
-    r.GET("/private", gin.WrapH(a.Middleware()(ginHandler(a))))
+    // Protect your own routes.
+    r.GET("/private", ginadapter.RequireUser(a), func(c *gin.Context) {
+        c.String(200, "Hello %s", a.User(c.Request).Username)
+    })
 
     r.Run(":8080")
 }
@@ -107,7 +119,7 @@ func main() {
 
 Run it and you have:
 
-- `http://localhost:8080/accounts/login`, `/accounts/signup`, `/accounts/password/reset`, `/accounts/emails`, `/accounts/sessions`, `/accounts/mfa/totp/setup`, `/accounts/mfa/passkeys`
+- `http://localhost:8080/accounts/user` (account overview), `/accounts/login`, `/accounts/signup`, `/accounts/password/reset`, `/accounts/emails`, `/accounts/sessions`, `/accounts/mfa/totp/setup`, `/accounts/mfa/passkeys`
 - a headless JSON API at `/api/auth/*` with the exact same flows
 - emails printed to the log (swap in `core.NewSMTPMailer(...)`)
 
@@ -124,22 +136,26 @@ http.ListenAndServe(":8080", nil)
 ## Headless JSON examples
 
 ```bash
+API=http://localhost:8080/api/auth
+JSON='Content-Type: application/json'
+
 # Sign up
-curl -X POST /api/auth/signup -d '{"username":"ali","email":"a@b.c","password":"correct-horse"}'
+curl -c jar -b jar -H "$JSON" $API/signup \
+  -d '{"username":"ali","email":"a@b.co","password":"correct-horse"}'
 # {"status":"ok","user":{"id":"...","username":"ali",...}}
 
-# Log in (returns 200 + user, or mfa_required)
-curl -X POST /api/auth/login -d '{"login":"ali","password":"correct-horse"}'
+# Log in (returns the user, or mfa_required)
+curl -c jar -b jar -H "$JSON" $API/login -d '{"login":"ali","password":"correct-horse"}'
 
-# Who am I (send the session cookie)
-curl -b cookies /api/auth/user
+# Who am I
+curl -b jar $API/user
 
-# MFA-gated login answers:
+# With a second factor, login answers
 # {"status":"ok","mfa_required":true,"methods":["totp","passkey"]}
-curl -X POST /api/auth/mfa/authenticate -d '{"code":"123456"}'
+curl -c jar -b jar -H "$JSON" $API/mfa/authenticate -d '{"code":"123456"}'
 ```
 
-Full endpoint table: `docs/headless.md`.
+Full endpoint table: [JSON API](https://mrmhthegreat.github.io/allauth-go/headless/).
 
 ## Package layout
 
@@ -178,29 +194,18 @@ browser mode, and every storage backend.
 
 ## Documentation
 
-- `docs/configuration.md` — every option
-- `docs/headless.md` — JSON API reference
-- `docs/social.md` — provider setup incl. redirect URIs
-- `docs/mfa.md` — TOTP, recovery codes, passkeys
-- `docs/storage.md` — GORM, sqlc, custom backends
-- `docs/adapters.md` — Gin, Echo, Chi, Fiber, stdlib
-- `docs/security.md` — threat model and hardening choices
-- `docs/roadmap.md` — SAML, email templates, and what's next
+The full docs are at <https://mrmhthegreat.github.io/allauth-go/>. Their
+source is in [`docs/`](docs); run `make docs` to preview them.
 
 ## Status
 
-v0.1.0 — feature-complete for the matrix above, full test suite green.
-Security-sensitive code (crypto, tokens, sessions) is deliberately
-boring and standard: Argon2id, hashed one-time tokens, server-side
-sessions with rotation, CSRF in browser mode, rate limiting on the
-sensitive endpoints. See `docs/security.md` before production use —
-and get an audit if your threat model warrants it.
+Pre-1.0: the API can still change between minor versions, see the
+[changelog](CHANGELOG.md). The security-sensitive code uses standard
+building blocks (Argon2id, hashed one-time tokens, server-side sessions
+with rotation), but it has not had an outside audit. Read the
+[security notes](docs/security.md) before production use.
 
-> **Publishing under your own namespace?** The module path is the
-> placeholder `github.com/allauth-go/allauth-go`. Change the first
-> line of `go.mod` to your path, then
-> `find . -name '*.go' -exec sed -i 's|github.com/allauth-go/allauth-go|YOUR/PATH|g' {} +`
-> and `go mod tidy`.
+Contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

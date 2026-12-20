@@ -5,12 +5,13 @@ package gormstore
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // User is the GORM model for core.User.
@@ -97,6 +98,8 @@ type Passkey struct {
 	AAGUID          string `gorm:"size:64"`
 	SignCount       uint32
 	CloneWarning    bool
+	BackupEligible  bool
+	BackupState     bool
 	Name            string
 	CreatedAt       time.Time
 	LastUsedAt      *time.Time
@@ -140,21 +143,21 @@ func mapErr(err error, sentinel error) error {
 	return err
 }
 
-func (s *Store) CreateUser(_ context.Context, u *core.User) error {
+func (s *Store) CreateUser(ctx context.Context, u *core.User) error {
 	row := User{
 		ID: u.ID, Username: u.Username, Password: u.Password,
 		IsAdmin: u.IsAdmin, LastLogin: u.LastLogin,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
-	if err := s.DB.Create(&row).Error; err != nil {
-		return dupErr(err)
+	if err := s.DB.WithContext(ctx).Create(&row).Error; err != nil {
+		return dupErr(err, core.ErrDuplicateUsername)
 	}
 	return nil
 }
 
-func (s *Store) GetUser(_ context.Context, id string) (*core.User, error) {
+func (s *Store) GetUser(ctx context.Context, id string) (*core.User, error) {
 	var row User
-	if err := s.DB.First(&row, "id = ?", id).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
 		return nil, notFound(err)
 	}
 	return &core.User{
@@ -164,9 +167,9 @@ func (s *Store) GetUser(_ context.Context, id string) (*core.User, error) {
 	}, nil
 }
 
-func (s *Store) GetUserByUsername(_ context.Context, username string) (*core.User, error) {
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (*core.User, error) {
 	var row User
-	if err := s.DB.First(&row, "username = ?", username).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "username = ?", username).Error; err != nil {
 		return nil, notFound(err)
 	}
 	return &core.User{
@@ -176,8 +179,8 @@ func (s *Store) GetUserByUsername(_ context.Context, username string) (*core.Use
 	}, nil
 }
 
-func (s *Store) UpdateUser(_ context.Context, u *core.User) error {
-	return s.DB.Model(&User{}).Where("id = ?", u.ID).Updates(map[string]any{
+func (s *Store) UpdateUser(ctx context.Context, u *core.User) error {
+	return s.DB.WithContext(ctx).Model(&User{}).Where("id = ?", u.ID).Updates(map[string]any{
 		"username":   u.Username,
 		"password":   u.Password,
 		"is_admin":   u.IsAdmin,
@@ -186,49 +189,50 @@ func (s *Store) UpdateUser(_ context.Context, u *core.User) error {
 	}).Error
 }
 
-func (s *Store) DeleteUser(_ context.Context, id string) error {
-	return s.DB.Delete(&User{}, "id = ?", id).Error
+func (s *Store) DeleteUser(ctx context.Context, id string) error {
+	return s.DB.WithContext(ctx).Delete(&User{}, "id = ?", id).Error
 }
 
-func (s *Store) CreateEmail(_ context.Context, e *core.EmailAddress) error {
+func (s *Store) CreateEmail(ctx context.Context, e *core.EmailAddress) error {
 	row := EmailAddress{
 		ID: e.ID, UserID: e.UserID, Email: e.Email,
 		Verified: e.Verified, Primary: e.Primary,
 		CreatedAt: e.CreatedAt, UpdatedAt: e.UpdatedAt,
 	}
-	if err := s.DB.Create(&row).Error; err != nil {
-		return dupErr(err)
+	if err := s.DB.WithContext(ctx).Create(&row).Error; err != nil {
+		return dupErr(err, core.ErrDuplicateEmail)
 	}
 	return nil
 }
 
-func (s *Store) GetEmail(_ context.Context, userID, email string) (*core.EmailAddress, error) {
+func (s *Store) GetEmail(ctx context.Context, userID, email string) (*core.EmailAddress, error) {
 	var row EmailAddress
-	if err := s.DB.First(&row, "user_id = ? AND email = ?", userID, email).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "user_id = ? AND email = ?", userID, email).Error; err != nil {
 		return nil, mapErr(err, core.ErrEmailNotFound)
 	}
 	return emailOut(row), nil
 }
 
-func (s *Store) GetEmailByID(_ context.Context, id string) (*core.EmailAddress, error) {
+func (s *Store) GetEmailByID(ctx context.Context, id string) (*core.EmailAddress, error) {
 	var row EmailAddress
-	if err := s.DB.First(&row, "id = ?", id).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
 		return nil, mapErr(err, core.ErrEmailNotFound)
 	}
 	return emailOut(row), nil
 }
 
-func (s *Store) FindEmail(_ context.Context, email string) (*core.EmailAddress, error) {
+func (s *Store) FindEmail(ctx context.Context, email string) (*core.EmailAddress, error) {
 	var row EmailAddress
-	if err := s.DB.First(&row, "email = ?", email).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "email = ?", email).Error; err != nil {
 		return nil, mapErr(err, core.ErrEmailNotFound)
 	}
 	return emailOut(row), nil
 }
 
-func (s *Store) GetEmailsForUser(_ context.Context, userID string) ([]core.EmailAddress, error) {
+func (s *Store) GetEmailsForUser(ctx context.Context, userID string) ([]core.EmailAddress, error) {
 	var rows []EmailAddress
-	if err := s.DB.Where("user_id = ?", userID).Order(`"primary" DESC`).Find(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where("user_id = ?", userID).Order(clause.OrderBy{Columns: []clause.OrderByColumn{
+		{Column: clause.Column{Name: "primary"}, Desc: true}, {Column: clause.Column{Name: "created_at"}}}}).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]core.EmailAddress, len(rows))
@@ -238,21 +242,21 @@ func (s *Store) GetEmailsForUser(_ context.Context, userID string) ([]core.Email
 	return out, nil
 }
 
-func (s *Store) UpdateEmail(_ context.Context, e *core.EmailAddress) error {
-	return s.DB.Model(&EmailAddress{}).Where("id = ?", e.ID).Updates(map[string]any{
+func (s *Store) UpdateEmail(ctx context.Context, e *core.EmailAddress) error {
+	return s.DB.WithContext(ctx).Model(&EmailAddress{}).Where("id = ?", e.ID).Updates(map[string]any{
 		"verified":   e.Verified,
 		"primary":    e.Primary,
 		"updated_at": time.Now(),
 	}).Error
 }
 
-func (s *Store) DeleteEmail(_ context.Context, id string) error {
-	return s.DB.Delete(&EmailAddress{}, "id = ?", id).Error
+func (s *Store) DeleteEmail(ctx context.Context, id string) error {
+	return s.DB.WithContext(ctx).Delete(&EmailAddress{}, "id = ?", id).Error
 }
 
-func (s *Store) GetSocialAccount(_ context.Context, provider, uid string) (*core.SocialAccount, error) {
+func (s *Store) GetSocialAccount(ctx context.Context, provider, uid string) (*core.SocialAccount, error) {
 	var row SocialAccount
-	if err := s.DB.First(&row, "provider = ? AND uid = ?", provider, uid).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "provider = ? AND uid = ?", provider, uid).Error; err != nil {
 		return nil, mapErr(err, core.ErrSocialNotFound)
 	}
 	return &core.SocialAccount{
@@ -261,9 +265,9 @@ func (s *Store) GetSocialAccount(_ context.Context, provider, uid string) (*core
 	}, nil
 }
 
-func (s *Store) GetSocialAccountsForUser(_ context.Context, userID string) ([]core.SocialAccount, error) {
+func (s *Store) GetSocialAccountsForUser(ctx context.Context, userID string) ([]core.SocialAccount, error) {
 	var rows []SocialAccount
-	if err := s.DB.Where("user_id = ?", userID).Find(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where("user_id = ?", userID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]core.SocialAccount, len(rows))
@@ -276,36 +280,41 @@ func (s *Store) GetSocialAccountsForUser(_ context.Context, userID string) ([]co
 	return out, nil
 }
 
-func (s *Store) CreateSocialAccount(_ context.Context, a *core.SocialAccount) error {
+func (s *Store) CreateSocialAccount(ctx context.Context, a *core.SocialAccount) error {
 	row := SocialAccount{
 		ID: a.ID, UserID: a.UserID, Provider: a.Provider,
 		UID: a.UID, ExtraData: ExtraMap(a.ExtraData), CreatedAt: a.CreatedAt,
 	}
-	if err := s.DB.Create(&row).Error; err != nil {
-		return dupErr(err)
+	if err := s.DB.WithContext(ctx).Create(&row).Error; err != nil {
+		return dupErr(err, core.ErrSocialExists)
 	}
 	return nil
 }
 
-func (s *Store) UpdateSocialAccount(_ context.Context, a *core.SocialAccount) error {
-	return s.DB.Model(&SocialAccount{}).Where("id = ?", a.ID).
+func (s *Store) UpdateSocialAccount(ctx context.Context, a *core.SocialAccount) error {
+	return s.DB.WithContext(ctx).Model(&SocialAccount{}).Where("id = ?", a.ID).
 		Update("extra_data", ExtraMap(a.ExtraData)).Error
 }
 
-func (s *Store) DeleteSocialAccount(_ context.Context, id string) error {
-	return s.DB.Delete(&SocialAccount{}, "id = ?", id).Error
+func (s *Store) DeleteSocialAccount(ctx context.Context, id string) error {
+	return s.DB.WithContext(ctx).Delete(&SocialAccount{}, "id = ?", id).Error
 }
 
-func (s *Store) CreateToken(_ context.Context, t *core.Token) error {
-	return s.DB.Create(&Token{
+func (s *Store) CreateToken(ctx context.Context, t *core.Token) error {
+	return s.DB.WithContext(ctx).Create(&Token{
 		Key: t.Key, UserID: t.UserID, Kind: t.Kind, Email: t.Email,
 		ExpiresAt: t.ExpiresAt, UsedAt: t.UsedAt, CreatedAt: t.CreatedAt,
 	}).Error
 }
 
-func (s *Store) GetToken(_ context.Context, keyHash string) (*core.Token, error) {
+// keyIs lets GORM quote the column: KEY is a reserved word in MySQL.
+func keyIs(hash string) clause.Eq {
+	return clause.Eq{Column: clause.Column{Name: "key"}, Value: hash}
+}
+
+func (s *Store) GetToken(ctx context.Context, keyHash string) (*core.Token, error) {
 	var row Token
-	if err := s.DB.First(&row, "key = ?", keyHash).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where(keyIs(keyHash)).First(&row).Error; err != nil {
 		return nil, mapErr(err, core.ErrTokenNotFound)
 	}
 	return &core.Token{
@@ -314,20 +323,20 @@ func (s *Store) GetToken(_ context.Context, keyHash string) (*core.Token, error)
 	}, nil
 }
 
-func (s *Store) DeleteToken(_ context.Context, keyHash string) error {
-	return s.DB.Delete(&Token{}, "key = ?", keyHash).Error
+func (s *Store) DeleteToken(ctx context.Context, keyHash string) error {
+	return s.DB.WithContext(ctx).Where(keyIs(keyHash)).Delete(&Token{}).Error
 }
 
-func (s *Store) DeleteTokensForUser(_ context.Context, userID, kind string) error {
-	q := s.DB.Where("user_id = ?", userID)
+func (s *Store) DeleteTokensForUser(ctx context.Context, userID, kind string) error {
+	q := s.DB.WithContext(ctx).Where("user_id = ?", userID)
 	if kind != "" {
 		q = q.Where("kind = ?", kind)
 	}
 	return q.Delete(&Token{}).Error
 }
 
-func (s *Store) CreateSession(_ context.Context, sess *core.Session) error {
-	return s.DB.Create(&Session{
+func (s *Store) CreateSession(ctx context.Context, sess *core.Session) error {
+	return s.DB.WithContext(ctx).Create(&Session{
 		ID: sess.ID, UserID: sess.UserID, ImpersonatorID: sess.ImpersonatorID,
 		Agent: sess.Agent, IP: sess.IP, Data: Map(sess.Data),
 		ExpiresAt: sess.ExpiresAt, LastSeenAt: sess.LastSeenAt,
@@ -335,9 +344,9 @@ func (s *Store) CreateSession(_ context.Context, sess *core.Session) error {
 	}).Error
 }
 
-func (s *Store) GetSession(_ context.Context, id string) (*core.Session, error) {
+func (s *Store) GetSession(ctx context.Context, id string) (*core.Session, error) {
 	var row Session
-	if err := s.DB.First(&row, "id = ?", id).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
 		return nil, mapErr(err, core.ErrSessionNotFound)
 	}
 	return &core.Session{
@@ -348,8 +357,8 @@ func (s *Store) GetSession(_ context.Context, id string) (*core.Session, error) 
 	}, nil
 }
 
-func (s *Store) UpdateSession(_ context.Context, sess *core.Session) error {
-	return s.DB.Model(&Session{}).Where("id = ?", sess.ID).Updates(map[string]any{
+func (s *Store) UpdateSession(ctx context.Context, sess *core.Session) error {
+	return s.DB.WithContext(ctx).Model(&Session{}).Where("id = ?", sess.ID).Updates(map[string]any{
 		"user_id":         sess.UserID,
 		"impersonator_id": sess.ImpersonatorID,
 		"data":            Map(sess.Data),
@@ -358,13 +367,13 @@ func (s *Store) UpdateSession(_ context.Context, sess *core.Session) error {
 	}).Error
 }
 
-func (s *Store) DeleteSession(_ context.Context, id string) error {
-	return s.DB.Delete(&Session{}, "id = ?", id).Error
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	return s.DB.WithContext(ctx).Delete(&Session{}, "id = ?", id).Error
 }
 
-func (s *Store) GetSessionsForUser(_ context.Context, userID string) ([]core.Session, error) {
+func (s *Store) GetSessionsForUser(ctx context.Context, userID string) ([]core.Session, error) {
 	var rows []Session
-	if err := s.DB.Where("user_id = ?", userID).Order("created_at DESC").Find(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where("user_id = ?", userID).Order("created_at DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]core.Session, len(rows))
@@ -379,12 +388,12 @@ func (s *Store) GetSessionsForUser(_ context.Context, userID string) ([]core.Ses
 	return out, nil
 }
 
-func (s *Store) DeleteSessionsForUser(_ context.Context, userID string) error {
-	return s.DB.Where("user_id = ?", userID).Delete(&Session{}).Error
+func (s *Store) DeleteSessionsForUser(ctx context.Context, userID string) error {
+	return s.DB.WithContext(ctx).Where("user_id = ?", userID).Delete(&Session{}).Error
 }
 
-func (s *Store) UpsertTOTP(_ context.Context, t *core.TOTP) error {
-	return s.DB.Clauses(clause.OnConflict{
+func (s *Store) UpsertTOTP(ctx context.Context, t *core.TOTP) error {
+	return s.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "user_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"secret", "confirmed"}),
 	}).Create(&TOTP{
@@ -393,20 +402,20 @@ func (s *Store) UpsertTOTP(_ context.Context, t *core.TOTP) error {
 	}).Error
 }
 
-func (s *Store) GetTOTP(_ context.Context, userID string) (*core.TOTP, error) {
+func (s *Store) GetTOTP(ctx context.Context, userID string) (*core.TOTP, error) {
 	var row TOTP
-	if err := s.DB.First(&row, "user_id = ?", userID).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "user_id = ?", userID).Error; err != nil {
 		return nil, mapErr(err, core.ErrTOTPNotFound)
 	}
 	return &core.TOTP{UserID: row.UserID, Secret: row.Secret,
 		Confirmed: row.Confirmed, CreatedAt: row.CreatedAt}, nil
 }
 
-func (s *Store) DeleteTOTP(_ context.Context, userID string) error {
-	return s.DB.Delete(&TOTP{}, "user_id = ?", userID).Error
+func (s *Store) DeleteTOTP(ctx context.Context, userID string) error {
+	return s.DB.WithContext(ctx).Delete(&TOTP{}, "user_id = ?", userID).Error
 }
 
-func (s *Store) CreateRecoveryCodes(_ context.Context, userID string, hashes []string) error {
+func (s *Store) CreateRecoveryCodes(ctx context.Context, userID string, hashes []string) error {
 	rows := make([]RecoveryCode, len(hashes))
 	for i, h := range hashes {
 		rows[i] = RecoveryCode{ID: core.GenerateToken(16), UserID: userID,
@@ -415,12 +424,12 @@ func (s *Store) CreateRecoveryCodes(_ context.Context, userID string, hashes []s
 	if len(rows) == 0 {
 		return nil
 	}
-	return s.DB.Create(&rows).Error
+	return s.DB.WithContext(ctx).Create(&rows).Error
 }
 
-func (s *Store) GetRecoveryCodes(_ context.Context, userID string) ([]core.RecoveryCode, error) {
+func (s *Store) GetRecoveryCodes(ctx context.Context, userID string) ([]core.RecoveryCode, error) {
 	var rows []RecoveryCode
-	if err := s.DB.Where("user_id = ?", userID).Find(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where("user_id = ?", userID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]core.RecoveryCode, len(rows))
@@ -431,28 +440,33 @@ func (s *Store) GetRecoveryCodes(_ context.Context, userID string) ([]core.Recov
 	return out, nil
 }
 
-func (s *Store) MarkRecoveryCodeUsed(_ context.Context, id string, at time.Time) error {
-	return s.DB.Model(&RecoveryCode{}).Where("id = ?", id).
-		Update("used_at", at).Error
+func (s *Store) MarkRecoveryCodeUsed(ctx context.Context, id string, at time.Time) error {
+	res := s.DB.WithContext(ctx).Model(&RecoveryCode{}).
+		Where("id = ? AND used_at IS NULL", id).Update("used_at", at)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return core.ErrRecoveryCodeNotFound // unknown or already used
+	}
+	return res.Error
 }
 
-func (s *Store) DeleteRecoveryCodes(_ context.Context, userID string) error {
-	return s.DB.Where("user_id = ?", userID).Delete(&RecoveryCode{}).Error
+func (s *Store) DeleteRecoveryCodes(ctx context.Context, userID string) error {
+	return s.DB.WithContext(ctx).Where("user_id = ?", userID).Delete(&RecoveryCode{}).Error
 }
 
-func (s *Store) CreatePasskey(_ context.Context, p *core.Passkey) error {
-	return s.DB.Create(&Passkey{
+func (s *Store) CreatePasskey(ctx context.Context, p *core.Passkey) error {
+	return s.DB.WithContext(ctx).Create(&Passkey{
 		ID: p.ID, UserID: p.UserID, CredentialID: p.CredentialID,
 		PublicKey: p.PublicKey, AttestationType: p.AttestationType,
 		Transport: p.Transport, AAGUID: p.AAGUID, SignCount: p.SignCount,
 		CloneWarning: p.CloneWarning, Name: p.Name,
+		BackupEligible: p.BackupEligible, BackupState: p.BackupState,
 		CreatedAt: p.CreatedAt, LastUsedAt: p.LastUsedAt,
 	}).Error
 }
 
-func (s *Store) GetPasskeysForUser(_ context.Context, userID string) ([]core.Passkey, error) {
+func (s *Store) GetPasskeysForUser(ctx context.Context, userID string) ([]core.Passkey, error) {
 	var rows []Passkey
-	if err := s.DB.Where("user_id = ?", userID).Find(&rows).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Where("user_id = ?", userID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]core.Passkey, len(rows))
@@ -462,45 +476,35 @@ func (s *Store) GetPasskeysForUser(_ context.Context, userID string) ([]core.Pas
 	return out, nil
 }
 
-func (s *Store) GetPasskey(_ context.Context, credentialID string) (*core.Passkey, error) {
+func (s *Store) GetPasskey(ctx context.Context, credentialID string) (*core.Passkey, error) {
 	var row Passkey
-	if err := s.DB.First(&row, "credential_id = ?", credentialID).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&row, "credential_id = ?", credentialID).Error; err != nil {
 		return nil, mapErr(err, core.ErrPasskeyNotFound)
 	}
 	return passkeyOut(row), nil
 }
 
-func (s *Store) UpdatePasskey(_ context.Context, p *core.Passkey) error {
-	return s.DB.Model(&Passkey{}).Where("id = ?", p.ID).Updates(map[string]any{
+func (s *Store) UpdatePasskey(ctx context.Context, p *core.Passkey) error {
+	return s.DB.WithContext(ctx).Model(&Passkey{}).Where("id = ?", p.ID).Updates(map[string]any{
 		"sign_count":    p.SignCount,
 		"clone_warning": p.CloneWarning,
+		"backup_state":  p.BackupState,
 		"last_used_at":  p.LastUsedAt,
 	}).Error
 }
 
-func (s *Store) DeletePasskey(_ context.Context, id string) error {
-	return s.DB.Delete(&Passkey{}, "id = ?", id).Error
+func (s *Store) DeletePasskey(ctx context.Context, id string) error {
+	return s.DB.WithContext(ctx).Delete(&Passkey{}, "id = ?", id).Error
 }
 
-func dupErr(err error) error {
-	// Best-effort unique-constraint mapping across drivers.
-	msg := err.Error()
-	if contains(msg, "UNIQUE") || contains(msg, "Duplicate entry") ||
-		contains(msg, "duplicate key") || contains(msg, "unique constraint") {
-		return core.ErrDuplicateEmail
+// dupErr maps unique-constraint violations, best effort across drivers.
+func dupErr(err, sentinel error) error {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return sentinel
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate") {
+		return sentinel
 	}
 	return err
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && (s == sub || indexOf(s, sub) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

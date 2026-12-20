@@ -1,0 +1,14 @@
+{{define "content"}}
+<p style="margin-top:-8px">Two-factor authentication is <span class="badge ok">on</span></p>
+<form method="post" action="{{.regenerate_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<button type="submit">Generate new recovery codes</button>
+</form>
+<form method="post" action="{{.disable_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<label for="code">Authentication code</label>
+<input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required>
+<button type="submit" class="btn-danger">Turn off</button>
+</form>
+<p class="hint"><a href="{{.account_url}}">Back to your account</a></p>
+{{end}}

@@ -16,6 +16,8 @@ type SessionManager struct {
 	Domain   string
 	Lifetime time.Duration
 	Path     string
+	// TrustProxy mirrors Options.TrustProxyHeaders.
+	TrustProxy bool
 }
 
 // NewSessionManager builds the manager from Options.
@@ -27,6 +29,8 @@ func NewSessionManager(store SessionStore, o *Options) *SessionManager {
 		Domain:   o.CookieDomain,
 		Lifetime: o.SessionLifetime,
 		Path:     "/",
+
+		TrustProxy: o.TrustProxyHeaders,
 	}
 }
 
@@ -37,7 +41,11 @@ func (m *SessionManager) Load(r *http.Request) *Session {
 		return nil
 	}
 	s, err := m.Store.GetSession(r.Context(), c.Value)
-	if err != nil || s.ExpiresAt.Before(time.Now()) {
+	if err != nil {
+		return nil
+	}
+	if s.ExpiresAt.Before(time.Now()) {
+		_ = m.Store.DeleteSession(r.Context(), s.ID)
 		return nil
 	}
 	return s
@@ -49,7 +57,7 @@ func (m *SessionManager) New(r *http.Request) *Session {
 	return &Session{
 		ID:         GenerateToken(32),
 		Agent:      agentOf(r),
-		IP:         ClientIP(r, true),
+		IP:         ClientIP(r, m.TrustProxy),
 		Data:       map[string]string{},
 		ExpiresAt:  now.Add(m.Lifetime),
 		LastSeenAt: now,
@@ -66,17 +74,7 @@ func (m *SessionManager) Save(w http.ResponseWriter, r *http.Request, s *Session
 	if err := m.Store.UpdateSession(r.Context(), s); err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.Cookie,
-		Value:    s.ID,
-		Path:     m.Path,
-		Domain:   m.Domain,
-		Expires:  s.ExpiresAt,
-		MaxAge:   int(time.Until(s.ExpiresAt).Seconds()),
-		Secure:   m.Secure,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	m.setCookie(w, s)
 	return nil
 }
 
@@ -85,17 +83,7 @@ func (m *SessionManager) Create(w http.ResponseWriter, r *http.Request, s *Sessi
 	if err := m.Store.CreateSession(r.Context(), s); err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     m.Cookie,
-		Value:    s.ID,
-		Path:     m.Path,
-		Domain:   m.Domain,
-		Expires:  s.ExpiresAt,
-		MaxAge:   int(time.Until(s.ExpiresAt).Seconds()),
-		Secure:   m.Secure,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	m.setCookie(w, s)
 	return nil
 }
 
@@ -118,6 +106,11 @@ func (m *SessionManager) Rotate(w http.ResponseWriter, r *http.Request, s *Sessi
 		return nil, err
 	}
 	_ = m.Store.DeleteSession(r.Context(), old)
+	m.setCookie(w, s)
+	return s, nil
+}
+
+func (m *SessionManager) setCookie(w http.ResponseWriter, s *Session) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     m.Cookie,
 		Value:    s.ID,
@@ -129,7 +122,6 @@ func (m *SessionManager) Rotate(w http.ResponseWriter, r *http.Request, s *Sessi
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
-	return s, nil
 }
 
 // Destroy removes the session row and expires the cookie.
@@ -177,6 +169,7 @@ func (m *SessionManager) Middleware(next http.Handler) http.Handler {
 		r2 := r.WithContext(context.WithValue(r.Context(), ctxSession, s))
 		next.ServeHTTP(w, r2)
 		if created || !equalData(snapshot, s.Data) || s.UserID != "" {
+			s.LastSeenAt = time.Now()
 			_ = m.Store.UpdateSession(r.Context(), s)
 		}
 	})
@@ -185,6 +178,9 @@ func (m *SessionManager) Middleware(next http.Handler) http.Handler {
 // Login binds a user to the session with ID rotation (fixation defense).
 func (m *SessionManager) Login(w http.ResponseWriter, r *http.Request, s *Session, userID string) (*Session, error) {
 	s.UserID = userID
+	s.ImpersonatorID = ""
+	s.Unset(SessCSRF)
+	s.Unset(SessNext)
 	s.Unset(SessMFAPending)
 	s.Unset(SessSocialState)
 	s.Unset(SessSocialConnect)
@@ -198,7 +194,11 @@ func (m *SessionManager) Login(w http.ResponseWriter, r *http.Request, s *Sessio
 func (m *SessionManager) Logout(w http.ResponseWriter, r *http.Request, s *Session) (*Session, error) {
 	s.UserID = ""
 	s.ImpersonatorID = ""
+	s.Unset(SessCSRF)
+	s.Unset(SessNext)
 	s.Unset(SessMFAPending)
+	s.Unset(SessSocialState)
+	s.Unset(SessSocialConnect)
 	s.Unset(SessWebAuthnReg)
 	s.Unset(SessWebAuthnLogin)
 	if _, err := m.Rotate(w, r, s); err != nil {

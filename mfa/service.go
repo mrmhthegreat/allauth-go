@@ -1,20 +1,20 @@
 package mfa
 
 import (
-	"context"
-	"fmt"
+	"errors"
 	"net/http"
+	"slices"
 	"time"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // Service carries the mfa module.
 type Service struct {
 	core.Service
-	// CompleteLogin finishes a pending MFA login. Wired to the account
-	// service by the root package.
-	CompleteLogin func(w http.ResponseWriter, r *http.Request, sess *core.Session, userID string) error
+	// CompleteLogin signs the user in once the factor is verified. Wired to
+	// account.Service.FinishLogin by the root package.
+	CompleteLogin func(w http.ResponseWriter, r *http.Request, sess *core.Session, userID string) (core.LoginResult, error)
 }
 
 // New builds the mfa service.
@@ -43,23 +43,11 @@ func (s *Service) Routes() []core.RouteDef {
 	}
 }
 
-// mfaMethods reports the available second factors for a user.
-func (s *Service) mfaMethods(ctx context.Context, userID string) []string {
-	methods := []string{}
-	if _, err := s.Store.GetTOTP(ctx, userID); err == nil {
-		methods = append(methods, "totp")
-	}
-	if pks, err := s.Store.GetPasskeysForUser(ctx, userID); err == nil && len(pks) > 0 {
-		methods = append(methods, "passkey")
-	}
-	return methods
-}
-
 // AuthenticatePage renders the second-factor prompt of the pending
 // login.
 func (s *Service) AuthenticatePage(w http.ResponseWriter, r *http.Request) {
-	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+	if !s.Opts.MFA.Enabled && !s.Opts.Passkey.Enabled {
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	sess := core.SessionFromRequest(r)
@@ -69,19 +57,27 @@ func (s *Service) AuthenticatePage(w http.ResponseWriter, r *http.Request) {
 			core.NewValidation("", "no_pending_login", "No login in progress.")))
 		return
 	}
+	methods, err := s.SecondFactors(r.Context(), uid)
+	if err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	s.Responder.PageData(w, r, core.TplMFAAuth,
 		map[string]any{
-			"title":  "Two-factor authentication",
-			"action": s.Opts.HTMLPrefix + "/mfa/authenticate",
+			"title":       "Two-factor authentication",
+			"action":      s.Opts.HTMLPrefix + "/mfa/authenticate",
+			"totp":        slices.Contains(methods, "totp"),
+			"passkey":     slices.Contains(methods, "passkey"),
+			"passkey_url": s.Opts.HTMLPrefix + "/mfa/passkeys/login",
 		},
-		map[string]any{"methods": s.mfaMethods(r.Context(), uid)},
+		map[string]any{"methods": methods},
 	)
 }
 
 // Authenticate verifies a TOTP or recovery code and completes the login.
 func (s *Service) Authenticate(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {
@@ -105,36 +101,39 @@ func (s *Service) Authenticate(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.NewValidation("code", "required", "Enter your code."))
 		return
 	}
-	if err := s.Opts.RateLimiter.Allow("mfa:" + core.ClientIP(r, true) + ":" + uid); err != nil {
+	// Keyed by user only: whoever gets here knows the password, and must not
+	// get fresh guesses by switching IP addresses.
+	if err := s.Opts.RateLimiter.Allow("mfa:" + uid); err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	ok := false
+	ok := false // recovery codes require a confirmed TOTP too
 	if t, err := s.Store.GetTOTP(r.Context(), uid); err == nil && t.Confirmed {
-		ok = Verify(t.Secret, code)
-	}
-	if !ok {
-		ok = s.useRecoveryCode(r, uid, code)
+		ok = Verify(t.Secret, code) || s.useRecoveryCode(r, uid, code)
 	}
 	if !ok {
 		s.Responder.Error(w, r, core.NewValidation("code", "invalid", "That code is not valid."))
 		return
 	}
-	s.Opts.RateLimiter.Reset("mfa:" + core.ClientIP(r, true) + ":" + uid)
-	if s.CompleteLogin == nil {
-		s.Responder.Error(w, r, core.WithStatus(500, fmt.Errorf("login completer not wired")))
-		return
-	}
-	if err := s.CompleteLogin(w, r, sess, uid); err != nil {
+	s.Opts.RateLimiter.Reset("mfa:" + uid)
+	res, err := s.completeLogin(w, r, sess, uid)
+	if err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	sess = core.SessionFromRequest(r)
-	var payload map[string]any
-	if u, err := s.Store.GetUser(r.Context(), sess.UserID); err == nil {
-		payload = map[string]any{"user": core.BuildUserPayload(u, nil, nil, true, 0)}
+	u, err := s.Store.GetUser(r.Context(), uid)
+	if err != nil {
+		s.Responder.Error(w, r, err)
+		return
 	}
-	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "", payload)
+	s.Responder.Next(w, r, res.Redirect, "", map[string]any{"user": s.UserPayload(r.Context(), u)})
+}
+
+func (s *Service) completeLogin(w http.ResponseWriter, r *http.Request, sess *core.Session, userID string) (core.LoginResult, error) {
+	if s.CompleteLogin == nil {
+		return core.LoginResult{}, errors.New("mfa: CompleteLogin is not wired")
+	}
+	return s.CompleteLogin(w, r, sess, userID)
 }
 
 // useRecoveryCode burns a single-use fallback code.
@@ -147,8 +146,8 @@ func (s *Service) useRecoveryCode(r *http.Request, uid, code string) bool {
 	for i := range codes {
 		if codes[i].CodeHash == hash && codes[i].UsedAt == nil {
 			now := time.Now()
-			_ = s.Store.MarkRecoveryCodeUsed(r.Context(), codes[i].ID, now)
-			return true
+			// Stores fail this when a concurrent request was faster.
+			return s.Store.MarkRecoveryCodeUsed(r.Context(), codes[i].ID, now) == nil
 		}
 	}
 	return false
@@ -157,7 +156,7 @@ func (s *Service) useRecoveryCode(r *http.Request, uid, code string) bool {
 // TOTPSetupPage issues a secret and renders the enrollment screen.
 func (s *Service) TOTPSetupPage(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	u := core.UserFromRequest(r)
@@ -165,17 +164,33 @@ func (s *Service) TOTPSetupPage(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(401, core.ErrNotAuthenticated))
 		return
 	}
-	if t, err := s.Store.GetTOTP(r.Context(), u.ID); err == nil && t.Confirmed {
+	t, err := s.Store.GetTOTP(r.Context(), u.ID)
+	switch {
+	case err == nil && t.Confirmed && core.ModeOf(r) == core.ModeHTML:
+		s.Responder.Page(w, r, core.TplTOTPManage, map[string]any{
+			"title":          "Two-factor authentication",
+			"disable_url":    s.Opts.HTMLPrefix + "/mfa/totp/disable",
+			"regenerate_url": s.Opts.HTMLPrefix + "/mfa/recovery/regenerate",
+			"account_url":    s.Opts.HTMLPrefix + "/user",
+		})
+		return
+	case err == nil && t.Confirmed:
 		s.Responder.Error(w, r, core.WithStatus(400,
 			core.NewValidation("", "already_enabled", "Two-factor authentication is already enabled.")))
 		return
-	}
-	secret := GenerateSecret()
-	t := &core.TOTP{UserID: u.ID, Secret: secret, Confirmed: false, CreatedAt: time.Now()}
-	if err := s.Store.UpsertTOTP(r.Context(), t); err != nil {
+	case errors.Is(err, core.ErrTOTPNotFound):
+		t = &core.TOTP{UserID: u.ID, Secret: GenerateSecret(), CreatedAt: time.Now()}
+		if err := s.Store.UpsertTOTP(r.Context(), t); err != nil {
+			s.Responder.Error(w, r, err)
+			return
+		}
+	case err != nil:
 		s.Responder.Error(w, r, err)
 		return
 	}
+	// An unfinished enrollment keeps its secret: reloading the page or a
+	// mistyped code must not invalidate what the user already scanned.
+	secret := t.Secret
 	email := u.Username
 	if e, err := s.PrimaryEmail(r.Context(), u.ID); err == nil {
 		email = e.Email
@@ -194,7 +209,7 @@ func (s *Service) TOTPSetupPage(w http.ResponseWriter, r *http.Request) {
 // TOTPActivate confirms the enrollment and issues recovery codes.
 func (s *Service) TOTPActivate(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {
@@ -221,6 +236,10 @@ func (s *Service) TOTPActivate(w http.ResponseWriter, r *http.Request) {
 			core.NewValidation("", "already_enabled", "Already enabled.")))
 		return
 	}
+	if err := s.Opts.RateLimiter.Allow("mfa:" + u.ID); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	if !Verify(t.Secret, form.String("code")) {
 		s.Responder.Error(w, r, core.NewValidation("code", "invalid", "That code is not valid."))
 		return
@@ -230,16 +249,15 @@ func (s *Service) TOTPActivate(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	codes := s.generateRecoveryCodes(r, u.ID)
-	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "Two-factor authentication enabled. Save your recovery codes.",
-		map[string]any{"recovery_codes": codes})
+	s.Opts.RateLimiter.Reset("mfa:" + u.ID)
+	s.issueRecoveryCodes(w, r, u.ID, "Two-factor authentication is on")
 }
 
 // TOTPDisable removes the TOTP enrollment and recovery codes after
 // verifying a current code.
 func (s *Service) TOTPDisable(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {
@@ -261,11 +279,19 @@ func (s *Service) TOTPDisable(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(404, core.ErrTOTPNotFound))
 		return
 	}
+	if err := s.Opts.RateLimiter.Allow("mfa:" + u.ID); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	if !Verify(t.Secret, form.String("code")) {
 		s.Responder.Error(w, r, core.NewValidation("code", "invalid", "That code is not valid."))
 		return
 	}
-	_ = s.Store.DeleteTOTP(r.Context(), u.ID)
+	s.Opts.RateLimiter.Reset("mfa:" + u.ID)
+	if err := s.Store.DeleteTOTP(r.Context(), u.ID); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	_ = s.Store.DeleteRecoveryCodes(r.Context(), u.ID)
 	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "Two-factor authentication disabled.", nil)
 }
@@ -273,7 +299,7 @@ func (s *Service) TOTPDisable(w http.ResponseWriter, r *http.Request) {
 // RecoveryRegenerate replaces all fallback codes.
 func (s *Service) RecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
 	if !s.Opts.MFA.Enabled {
-		s.Responder.Error(w, r, core.WithStatus(404, fmt.Errorf("mfa is disabled")))
+		s.Responder.Error(w, r, core.ErrDisabled)
 		return
 	}
 	if err := core.CSRFVerify(r); err != nil {
@@ -285,29 +311,33 @@ func (s *Service) RecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(401, core.ErrNotAuthenticated))
 		return
 	}
-	if _, err := s.Store.GetTOTP(r.Context(), u.ID); err != nil {
+	if t, err := s.Store.GetTOTP(r.Context(), u.ID); err != nil || !t.Confirmed {
 		s.Responder.Error(w, r, core.WithStatus(400,
 			core.NewValidation("", "totp_required", "Enable two-factor authentication first.")))
 		return
 	}
-	codes := s.generateRecoveryCodes(r, u.ID)
-	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "New recovery codes generated.",
-		map[string]any{"recovery_codes": codes})
+	s.issueRecoveryCodes(w, r, u.ID, "New recovery codes")
 }
 
-// generateRecoveryCodes (re)issues ten single-use codes, returns the
-// plaintexts once.
-func (s *Service) generateRecoveryCodes(r *http.Request, userID string) []string {
-	_ = s.Store.DeleteRecoveryCodes(r.Context(), userID)
-	codes := make([]string, 0, 10)
-	hashes := make([]string, 0, 10)
-	for i := 0; i < 10; i++ {
-		c := core.GenerateRecoveryCode()
-		codes = append(codes, c)
-		hashes = append(hashes, core.HashRecoveryCode(c))
+// issueRecoveryCodes replaces the user's codes and shows them, once.
+func (s *Service) issueRecoveryCodes(w http.ResponseWriter, r *http.Request, userID, title string) {
+	codes := make([]string, 10)
+	hashes := make([]string, len(codes))
+	for i := range codes {
+		codes[i] = core.GenerateRecoveryCode()
+		hashes[i] = core.HashRecoveryCode(codes[i])
 	}
-	if err := s.Store.CreateRecoveryCodes(r.Context(), userID, hashes); err != nil {
-		return nil
+	err := s.Store.DeleteRecoveryCodes(r.Context(), userID)
+	if err == nil {
+		err = s.Store.CreateRecoveryCodes(r.Context(), userID, hashes)
 	}
-	return codes
+	if err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
+	s.Responder.PageData(w, r, core.TplRecoveryCodes, map[string]any{
+		"title":          title,
+		"recovery_codes": codes,
+		"continue_url":   s.Opts.LoginRedirectURL,
+	}, map[string]any{"recovery_codes": codes})
 }

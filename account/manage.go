@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // EmailsPage lists the user's addresses.
@@ -47,11 +47,11 @@ func (s *Service) AddEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := core.NormalizeEmail(form.String("email"))
-	if email == "" || !validEmailLocal(email) {
+	if !core.ValidEmail(email) {
 		s.Responder.Error(w, r, core.NewValidation("email", "required", "Enter a valid email address."))
 		return
 	}
-	if err := s.Opts.RateLimiter.Allow("addemail:" + clientKey(r) + ":" + email); err != nil {
+	if err := s.Opts.RateLimiter.Allow("addemail:" + s.clientKey(r) + ":" + email); err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
@@ -77,7 +77,7 @@ func (s *Service) AddEmail(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	s.sendVerificationEmail(r, u.ID, email)
+	s.SendVerificationEmail(r.Context(), u.ID, email)
 	s.Responder.OK(w, r, s.path("/emails"), "Verification email sent to "+email+".", nil)
 }
 
@@ -159,6 +159,18 @@ func (s *Service) RemoveEmail(w http.ResponseWriter, r *http.Request) {
 	s.Responder.OK(w, r, s.path("/emails"), "Email address removed.", map[string]any{"user": s.userPayload(r, u)})
 }
 
+// SessionView is the public form of a session. The real session ID is the
+// cookie value, so it is never exposed; ID is a derived, stable handle.
+type SessionView struct {
+	ID         string    `json:"id"`
+	Current    bool      `json:"current"`
+	Agent      string    `json:"agent"`
+	IP         string    `json:"ip"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
 // SessionsPage lists the active sessions.
 func (s *Service) SessionsPage(w http.ResponseWriter, r *http.Request) {
 	u := s.currentUser(r)
@@ -166,7 +178,23 @@ func (s *Service) SessionsPage(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(401, core.ErrNotAuthenticated))
 		return
 	}
-	sessions, _ := s.Store.GetSessionsForUser(r.Context(), u.ID)
+	rows, err := s.Store.GetSessionsForUser(r.Context(), u.ID)
+	if err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
+	current := core.SessionFromRequest(r).ID
+	sessions := []SessionView{}
+	for _, row := range rows {
+		if row.ExpiresAt.Before(time.Now()) {
+			continue
+		}
+		sessions = append(sessions, SessionView{
+			ID: core.HashToken(row.ID)[:16], Current: row.ID == current,
+			Agent: row.Agent, IP: row.IP, CreatedAt: row.CreatedAt,
+			LastSeenAt: row.LastSeenAt, ExpiresAt: row.ExpiresAt,
+		})
+	}
 	if core.ModeOf(r) == core.ModeJSON {
 		s.Responder.OK(w, r, "", "", map[string]any{"sessions": sessions})
 		return
@@ -189,15 +217,7 @@ func (s *Service) LogoutOtherSessions(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(401, core.ErrNotAuthenticated))
 		return
 	}
-	sess := core.SessionFromRequest(r)
-	others := 0
-	sessions, _ := s.Store.GetSessionsForUser(r.Context(), u.ID)
-	for i := range sessions {
-		if sessions[i].ID != sess.ID {
-			_ = s.Store.DeleteSession(r.Context(), sessions[i].ID)
-			others++
-		}
-	}
+	others := s.revokeOtherSessions(r, u.ID)
 	s.Responder.OK(w, r, s.path("/sessions"),
 		fmt.Sprintf("Signed out %d other session(s).", others),
 		map[string]any{"signed_out": others})
@@ -221,13 +241,18 @@ func (s *Service) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if core.HasPassword(u.Password) {
-		if !core.VerifyPassword(u.Password, form.String("password")) {
+		if err := s.Opts.RateLimiter.Allow("password:" + u.ID); err != nil {
+			s.Responder.Error(w, r, err)
+			return
+		}
+		if !core.VerifyPassword(u.Password, form.Secret("password")) {
 			s.Responder.Error(w, r, core.NewValidation("password", "invalid", "Your password is incorrect."))
 			return
 		}
 	}
 	// Purge related data first.
 	_ = s.Store.DeleteSessionsForUser(r.Context(), u.ID)
+	_ = s.Store.DeleteTokensForUser(r.Context(), u.ID, "")
 	_ = s.Store.DeleteRecoveryCodes(r.Context(), u.ID)
 	_ = s.Store.DeleteTOTP(r.Context(), u.ID)
 	if pks, err := s.Store.GetPasskeysForUser(r.Context(), u.ID); err == nil {
@@ -273,6 +298,11 @@ func (s *Service) ImpersonateStart(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
+	if core.SessionFromRequest(r).ImpersonatorID != "" {
+		s.Responder.Error(w, r, core.NewValidation("", "already_impersonating",
+			"Stop the current impersonation first."))
+		return
+	}
 	targetID := form.String("user_id")
 	target, err := s.Store.GetUser(r.Context(), targetID)
 	if err != nil {
@@ -282,7 +312,10 @@ func (s *Service) ImpersonateStart(w http.ResponseWriter, r *http.Request) {
 	sess := core.SessionFromRequest(r)
 	sess.ImpersonatorID = admin.ID
 	sess.UserID = target.ID
-	_ = s.Store.UpdateSession(r.Context(), sess)
+	if _, err := s.Sessions.Rotate(w, r, sess); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	s.Responder.OK(w, r, s.Opts.LoginRedirectURL,
 		"You are now impersonating "+target.Username+".",
 		map[string]any{"user": s.userPayload(r, target)})
@@ -307,7 +340,10 @@ func (s *Service) ImpersonateStop(w http.ResponseWriter, r *http.Request) {
 	}
 	sess.UserID = admin.ID
 	sess.ImpersonatorID = ""
-	_ = s.Store.UpdateSession(r.Context(), sess)
+	if _, err := s.Sessions.Rotate(w, r, sess); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	s.Responder.OK(w, r, s.Opts.LoginRedirectURL,
 		"No longer impersonating. Signed back in as "+admin.Username+".",
 		map[string]any{"user": s.userPayload(r, admin)})

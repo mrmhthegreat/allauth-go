@@ -1,0 +1,23 @@
+{{define "content"}}
+<p style="margin-top:-8px"><b>{{.user.Username}}</b>{{if .user.Email}}<br><span style="color:var(--muted);font-size:13px">{{.user.Email}}</span>{{end}}</p>
+<ul class="plain">
+<li><a href="{{.emails_url}}">Email addresses</a></li>
+<li><a href="{{.password_url}}">{{if .has_password}}Change password{{else}}Set a password{{end}}</a></li>
+{{if .mfa_enabled}}<li><a href="{{.totp_url}}">Two-factor authentication</a> {{if .user.TOTPEnabled}}<span class="badge ok">on</span>{{else}}<span class="badge no">off</span>{{end}}</li>{{end}}
+{{if .passkey_enabled}}<li><a href="{{.passkeys_url}}">Passkeys</a></li>{{end}}
+{{if .social_enabled}}<li><a href="{{.social_url}}">Connected accounts</a></li>{{end}}
+<li><a href="{{.sessions_url}}">Active sessions</a></li>
+</ul>
+<form method="post" action="{{.logout_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<button type="submit">Sign out</button>
+</form>
+<details style="margin-top:20px"><summary style="cursor:pointer;color:var(--err);font-size:13px">Delete account</summary>
+<form method="post" action="{{.delete_url}}">
+<input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<p style="font-size:13px">This permanently removes your account and cannot be undone.</p>
+{{if .has_password}}<label for="password">Password</label>
+<input type="password" id="password" name="password" autocomplete="current-password" required>{{end}}
+<button type="submit" class="btn-danger">Delete my account</button>
+</form></details>
+{{end}}

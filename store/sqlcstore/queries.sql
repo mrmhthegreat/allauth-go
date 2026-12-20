@@ -109,15 +109,15 @@ VALUES (?, ?, ?, ?, ?);
 -- name: GetRecoveryCodes :many
 SELECT * FROM recovery_codes WHERE user_id = ?;
 
--- name: MarkRecoveryCodeUsed :exec
-UPDATE recovery_codes SET used_at = ? WHERE id = ?;
+-- name: MarkRecoveryCodeUsed :execrows
+UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL;
 
 -- name: DeleteRecoveryCodes :exec
 DELETE FROM recovery_codes WHERE user_id = ?;
 
 -- name: CreatePasskey :exec
-INSERT INTO passkeys (id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO passkeys (id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at, backup_eligible, backup_state)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetPasskeysForUser :many
 SELECT * FROM passkeys WHERE user_id = ?;
@@ -126,7 +126,7 @@ SELECT * FROM passkeys WHERE user_id = ?;
 SELECT * FROM passkeys WHERE credential_id = ?;
 
 -- name: UpdatePasskey :exec
-UPDATE passkeys SET sign_count = ?, clone_warning = ?, last_used_at = ? WHERE id = ?;
+UPDATE passkeys SET sign_count = ?, clone_warning = ?, last_used_at = ?, backup_state = ? WHERE id = ?;
 
 -- name: DeletePasskey :exec
 DELETE FROM passkeys WHERE id = ?;

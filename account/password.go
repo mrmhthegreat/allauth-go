@@ -1,11 +1,10 @@
 package account
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // ResetRequestPage renders the forgot-password form.
@@ -30,11 +29,11 @@ func (s *Service) ResetRequestSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := core.NormalizeEmail(form.String("email"))
-	if email == "" || !validEmailLocal(email) {
+	if !core.ValidEmail(email) {
 		s.Responder.Error(w, r, core.NewValidation("email", "required", "Enter a valid email address."))
 		return
 	}
-	if err := s.Opts.RateLimiter.Allow("reset:" + clientKey(r) + ":" + email); err != nil {
+	if err := s.Opts.RateLimiter.Allow("reset:" + s.clientKey(r) + ":" + email); err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
@@ -42,7 +41,7 @@ func (s *Service) ResetRequestSubmit(w http.ResponseWriter, r *http.Request) {
 		if u, err := s.Store.GetUser(r.Context(), e.UserID); err == nil {
 			key, err := s.IssueToken(r.Context(), u.ID, core.TokenResetPassword, email, time.Hour)
 			if err == nil {
-				link := s.Opts.BaseURL + s.path("/password/reset/confirm") + "?token=" + key
+				link := s.EmailLink(s.Opts.PasswordResetURL, "/password/reset/confirm", key)
 				subject := "[" + s.Opts.SiteName + "] Reset your password"
 				body := "Hello,\n\nOpen the link below to choose a new password. The link is valid for one hour:\n\n" + link +
 					"\n\nIf you did not request a reset, ignore this email.\n"
@@ -51,17 +50,6 @@ func (s *Service) ResetRequestSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.Responder.OK(w, r, s.path("/login"), "If the address exists, a reset link has been sent.", nil)
-}
-
-func validEmailLocal(s string) bool {
-	at := len(s)
-	for i := 0; i < len(s); i++ {
-		if s[i] == '@' {
-			at = i
-			break
-		}
-	}
-	return at > 0 && at < len(s)-1
 }
 
 // ResetConfirmPage shows the new-password form (token from query).
@@ -87,6 +75,9 @@ func (s *Service) peekToken(r *http.Request, key string) (*core.Token, error) {
 	if err != nil {
 		return nil, core.ErrTokenNotFound
 	}
+	if t.Kind != core.TokenResetPassword {
+		return nil, core.ErrTokenNotFound
+	}
 	if t.UsedAt != nil || time.Now().After(t.ExpiresAt) {
 		return nil, core.ErrTokenExpired
 	}
@@ -108,13 +99,12 @@ func (s *Service) ResetConfirmSubmit(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		token = r.URL.Query().Get("token")
 	}
-	newPassword := form.String("new_password")
+	newPassword := form.Secret("new_password")
 	if newPassword == "" {
-		newPassword = form.String("password")
+		newPassword = form.Secret("password")
 	}
-	if len(newPassword) < s.Opts.PasswordMinLength {
-		s.Responder.Error(w, r, core.NewValidation("new_password", "min_length",
-			fmt.Sprintf("Password must be at least %d characters.", s.Opts.PasswordMinLength)))
+	if fe := s.CheckPassword("new_password", newPassword); fe != nil {
+		s.Responder.Error(w, r, fe)
 		return
 	}
 	t, err := s.ConsumeToken(r.Context(), token, core.TokenResetPassword)
@@ -138,9 +128,39 @@ func (s *Service) ResetConfirmSubmit(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	// Security: kill all sessions of this user.
+	// The link proves ownership of the address it was sent to.
+	if e, err := s.Store.GetEmail(r.Context(), u.ID, t.Email); err == nil && !e.Verified {
+		e.Verified = true
+		e.UpdatedAt = time.Now()
+		_ = s.Store.UpdateEmail(r.Context(), e)
+	}
+	// Kill every session and any other outstanding reset link.
+	_ = s.Store.DeleteTokensForUser(r.Context(), u.ID, core.TokenResetPassword)
 	_ = s.Store.DeleteSessionsForUser(r.Context(), u.ID)
+	if sess := core.SessionFromRequest(r); sess.UserID == u.ID {
+		if _, err := s.Sessions.Logout(w, r, sess); err != nil {
+			s.Responder.Error(w, r, err)
+			return
+		}
+	}
 	s.Responder.OK(w, r, s.path("/login"), "Your password has been reset. Please sign in.", nil)
+}
+
+// ChangePasswordPage renders the change form, or the set form for
+// accounts that have no password yet.
+func (s *Service) ChangePasswordPage(w http.ResponseWriter, r *http.Request) {
+	u := s.currentUser(r)
+	if u == nil {
+		s.Responder.Error(w, r, core.ErrNotAuthenticated)
+		return
+	}
+	title, action := "Change password", s.path("/password/change")
+	if !core.HasPassword(u.Password) {
+		title, action = "Set a password", s.path("/password/set")
+	}
+	s.Responder.Page(w, r, core.TplChangePassword, map[string]any{
+		"title": title, "action": action, "has_password": core.HasPassword(u.Password),
+	})
 }
 
 // ChangePassword requires the current password.
@@ -159,15 +179,18 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	current := form.String("current_password")
-	newPassword := form.String("new_password")
+	current := form.Secret("current_password")
+	newPassword := form.Secret("new_password")
+	if err := s.Opts.RateLimiter.Allow("password:" + u.ID); err != nil {
+		s.Responder.Error(w, r, err)
+		return
+	}
 	if !core.VerifyPassword(u.Password, current) {
 		s.Responder.Error(w, r, core.NewValidation("current_password", "invalid", "Your current password is incorrect."))
 		return
 	}
-	if len(newPassword) < s.Opts.PasswordMinLength {
-		s.Responder.Error(w, r, core.NewValidation("new_password", "min_length",
-			fmt.Sprintf("Password must be at least %d characters.", s.Opts.PasswordMinLength)))
+	if fe := s.CheckPassword("new_password", newPassword); fe != nil {
+		s.Responder.Error(w, r, fe)
 		return
 	}
 	hash, err := core.HashPassword(newPassword)
@@ -181,7 +204,11 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	s.Responder.OK(w, r, s.redirectWithNext(r, s.Opts.LoginRedirectURL), "Password changed.", map[string]any{"user": s.userPayload(r, u)})
+	// Whoever else knew the old password is signed out.
+	s.Opts.RateLimiter.Reset("password:" + u.ID)
+	_ = s.Store.DeleteTokensForUser(r.Context(), u.ID, core.TokenResetPassword)
+	s.revokeOtherSessions(r, u.ID)
+	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "Password changed.", map[string]any{"user": s.userPayload(r, u)})
 }
 
 // SetPassword is ChangePassword without the current password — for
@@ -206,10 +233,9 @@ func (s *Service) SetPassword(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	newPassword := form.String("new_password")
-	if len(newPassword) < s.Opts.PasswordMinLength {
-		s.Responder.Error(w, r, core.NewValidation("new_password", "min_length",
-			fmt.Sprintf("Password must be at least %d characters.", s.Opts.PasswordMinLength)))
+	newPassword := form.Secret("new_password")
+	if fe := s.CheckPassword("new_password", newPassword); fe != nil {
+		s.Responder.Error(w, r, fe)
 		return
 	}
 	hash, err := core.HashPassword(newPassword)
@@ -223,5 +249,5 @@ func (s *Service) SetPassword(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, err)
 		return
 	}
-	s.Responder.OK(w, r, s.redirectWithNext(r, s.Opts.LoginRedirectURL), "Password set.", map[string]any{"user": s.userPayload(r, u)})
+	s.Responder.OK(w, r, s.Opts.LoginRedirectURL, "Password set.", map[string]any{"user": s.userPayload(r, u)})
 }

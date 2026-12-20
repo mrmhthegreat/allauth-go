@@ -3,7 +3,7 @@ package social
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"log"
 	"strings"
 	"sync"
 
@@ -17,24 +17,25 @@ func NewGoogle(cfg ProviderConfig, redirectURI string) Provider {
 		conf: &oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			RedirectURL:  redirectURI,
+			RedirectURL:  cfg.redirect(redirectURI),
 			Scopes:       defaultScopes(cfg.Scopes, "openid", "email", "profile"),
 			Endpoint: oauth2.Endpoint{
 				AuthURL:  "https://accounts.google.com/o/oauth2/v2/auth",
 				TokenURL: "https://oauth2.googleapis.com/token",
 			},
 		},
-		fetch: fetchGoogle,
+		fetch:      fetchGoogle,
+		trustEmail: cfg.TrustEmail,
 	}
 }
 
 func fetchGoogle(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*ProviderUser, error) {
 	var raw struct {
-		Sub           string `json:"sub"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		Name          string `json:"name"`
-		Picture       string `json:"picture"`
+		Sub           string   `json:"sub"`
+		Email         string   `json:"email"`
+		EmailVerified flexBool `json:"email_verified"`
+		Name          string   `json:"name"`
+		Picture       string   `json:"picture"`
 	}
 	if err := getJSON(ctx, c.Client(ctx, tok), "https://openidconnect.googleapis.com/v1/userinfo", &raw); err != nil {
 		return nil, err
@@ -46,7 +47,7 @@ func fetchGoogle(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*Pro
 		UID:           raw.Sub,
 		Username:      strings.Split(raw.Email, "@")[0],
 		Email:         strings.ToLower(raw.Email),
-		EmailVerified: raw.EmailVerified,
+		EmailVerified: bool(raw.EmailVerified),
 		DisplayName:   raw.Name,
 		AvatarURL:     raw.Picture,
 	}, nil
@@ -60,16 +61,19 @@ func NewGitHub(cfg ProviderConfig, redirectURI string) Provider {
 		conf: &oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			RedirectURL:  redirectURI,
+			RedirectURL:  cfg.redirect(redirectURI),
 			Scopes:       defaultScopes(cfg.Scopes, "read:user", "user:email"),
 			Endpoint: oauth2.Endpoint{
 				AuthURL:  "https://github.com/login/oauth/authorize",
 				TokenURL: "https://github.com/login/oauth/access_token",
 			},
 		},
-		fetch: fetchGitHub,
+		fetch:      fetchGitHub,
+		trustEmail: cfg.TrustEmail,
 	}
 }
+
+var gitHubAPI = "https://api.github.com" // replaced in tests
 
 func fetchGitHub(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*ProviderUser, error) {
 	client := c.Client(ctx, tok)
@@ -80,26 +84,21 @@ func fetchGitHub(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*Pro
 		AvatarURL string `json:"avatar_url"`
 		Email     string `json:"email"`
 	}
-	if err := getJSON(ctx, client, "https://api.github.com/user", &raw); err != nil {
+	if err := getJSON(ctx, client, gitHubAPI+"/user", &raw); err != nil {
 		return nil, err
 	}
-	email := strings.ToLower(raw.Email)
-	verified := raw.Email != ""
-	if email == "" {
-		var emails []struct {
-			Email   string `json:"email"`
-			Primary bool   `json:"primary"`
-		}
-		if err := getJSON(ctx, client, "https://api.github.com/user/emails", &emails); err == nil {
-			for _, e := range emails {
-				if e.Primary {
-					email = strings.ToLower(e.Email)
-					verified = true
-				}
-			}
-			if email == "" && len(emails) > 0 {
-				email = strings.ToLower(emails[0].Email)
-				verified = true
+	// The profile email is whatever the user chose to show publicly. Only
+	// the emails endpoint says which address is primary and verified.
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	email, verified := strings.ToLower(raw.Email), false
+	if err := getJSON(ctx, client, gitHubAPI+"/user/emails", &emails); err == nil {
+		for _, e := range emails {
+			if e.Primary {
+				email, verified = strings.ToLower(e.Email), e.Verified
 			}
 		}
 	}
@@ -123,14 +122,15 @@ func NewFacebook(cfg ProviderConfig, redirectURI string) Provider {
 		conf: &oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			RedirectURL:  redirectURI,
+			RedirectURL:  cfg.redirect(redirectURI),
 			Scopes:       defaultScopes(cfg.Scopes, "email", "public_profile"),
 			Endpoint: oauth2.Endpoint{
 				AuthURL:  "https://www.facebook.com/v19.0/dialog/oauth",
 				TokenURL: "https://graph.facebook.com/v19.0/oauth/access_token",
 			},
 		},
-		fetch: fetchFacebook,
+		fetch:      fetchFacebook,
+		trustEmail: cfg.TrustEmail,
 	}
 }
 
@@ -153,12 +153,13 @@ func fetchFacebook(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*P
 		return nil, fmt.Errorf("facebook: empty id")
 	}
 	return &ProviderUser{
-		UID:           raw.ID,
-		Username:      strings.Split(raw.Email, "@")[0],
-		Email:         strings.ToLower(raw.Email),
-		EmailVerified: raw.Email != "", // FB only returns emails it has verified
-		DisplayName:   raw.Name,
-		AvatarURL:     raw.Picture.Data.URL,
+		UID:      raw.ID,
+		Username: strings.Split(raw.Email, "@")[0],
+		Email:    strings.ToLower(raw.Email),
+		// Facebook does not say whether the address was verified, so it is
+		// treated as unverified; see ProviderConfig.TrustEmail.
+		DisplayName: raw.Name,
+		AvatarURL:   raw.Picture.Data.URL,
 	}, nil
 }
 
@@ -169,24 +170,25 @@ func NewLinkedIn(cfg ProviderConfig, redirectURI string) Provider {
 		conf: &oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
-			RedirectURL:  redirectURI,
+			RedirectURL:  cfg.redirect(redirectURI),
 			Scopes:       defaultScopes(cfg.Scopes, "openid", "profile", "email"),
 			Endpoint: oauth2.Endpoint{
 				AuthURL:  "https://www.linkedin.com/oauth/v2/authorization",
 				TokenURL: "https://www.linkedin.com/oauth/v2/accessToken",
 			},
 		},
-		fetch: fetchLinkedIn,
+		fetch:      fetchLinkedIn,
+		trustEmail: cfg.TrustEmail,
 	}
 }
 
 func fetchLinkedIn(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*ProviderUser, error) {
 	var raw struct {
-		Sub           string `json:"sub"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		Name          string `json:"name"`
-		Picture       string `json:"picture"`
+		Sub           string   `json:"sub"`
+		Email         string   `json:"email"`
+		EmailVerified flexBool `json:"email_verified"`
+		Name          string   `json:"name"`
+		Picture       string   `json:"picture"`
 	}
 	if err := getJSON(ctx, c.Client(ctx, tok), "https://api.linkedin.com/v2/userinfo", &raw); err != nil {
 		return nil, err
@@ -198,7 +200,7 @@ func fetchLinkedIn(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*P
 		UID:           raw.Sub,
 		Username:      strings.Split(raw.Email, "@")[0],
 		Email:         strings.ToLower(raw.Email),
-		EmailVerified: raw.EmailVerified,
+		EmailVerified: bool(raw.EmailVerified),
 		DisplayName:   raw.Name,
 		AvatarURL:     raw.Picture,
 	}, nil
@@ -207,6 +209,7 @@ func fetchLinkedIn(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*P
 // --- Generic OIDC connector -------------------------------------------
 
 type discoveryDoc struct {
+	Issuer      string `json:"issuer"`
 	AuthURL     string `json:"authorization_endpoint"`
 	TokenURL    string `json:"token_endpoint"`
 	UserinfoURL string `json:"userinfo_endpoint"`
@@ -231,7 +234,7 @@ func NewOIDC(name string, cfg ProviderConfig, redirectURI string) Provider {
 		name:        name,
 		issuer:      strings.TrimRight(cfg.Issuer, "/"),
 		cfg:         cfg,
-		redirectURI: redirectURI,
+		redirectURI: cfg.redirect(redirectURI),
 	}
 }
 
@@ -248,24 +251,32 @@ func (p *oidcProvider) conf(doc discoveryDoc) *oauth2.Config {
 }
 
 func (p *oidcProvider) AuthCodeURL(state string) string {
-	doc := loadDiscovery(context.Background(), p.issuer)
+	doc, err := loadDiscovery(context.Background(), p.issuer)
+	if err != nil {
+		log.Printf("allauth: %s: %v", p.name, err)
+		return ""
+	}
 	return p.conf(doc).AuthCodeURL(state)
 }
 
 func (p *oidcProvider) FetchUser(ctx context.Context, code string) (*ProviderUser, error) {
-	doc := loadDiscovery(ctx, p.issuer)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+	doc, err := loadDiscovery(ctx, p.issuer)
+	if err != nil {
+		return nil, err
+	}
 	conf := p.conf(doc)
 	tok, err := conf.Exchange(ctx, code)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
 	}
 	var raw struct {
-		Sub           string `json:"sub"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-		Name          string `json:"name"`
-		PreferredUser string `json:"preferred_username"`
-		Picture       string `json:"picture"`
+		Sub           string   `json:"sub"`
+		Email         string   `json:"email"`
+		EmailVerified flexBool `json:"email_verified"`
+		Name          string   `json:"name"`
+		PreferredUser string   `json:"preferred_username"`
+		Picture       string   `json:"picture"`
 	}
 	if err := getJSON(ctx, conf.Client(ctx, tok), doc.UserinfoURL, &raw); err != nil {
 		return nil, err
@@ -282,23 +293,28 @@ func (p *oidcProvider) FetchUser(ctx context.Context, code string) (*ProviderUse
 		UID:           raw.Sub,
 		Username:      username,
 		Email:         strings.ToLower(raw.Email),
-		EmailVerified: raw.EmailVerified,
+		EmailVerified: bool(raw.EmailVerified) || (p.cfg.TrustEmail && raw.Email != ""),
 		DisplayName:   raw.Name,
 		AvatarURL:     raw.Picture,
 	}, nil
 }
 
-func loadDiscovery(ctx context.Context, issuer string) discoveryDoc {
+func loadDiscovery(ctx context.Context, issuer string) (discoveryDoc, error) {
 	if d, ok := discCache.Load(issuer); ok {
-		return d.(discoveryDoc)
+		return d.(discoveryDoc), nil
 	}
-	doc := discoveryDoc{}
-	url := issuer + "/.well-known/openid-configuration"
-	_ = getJSON(ctx, &http.Client{}, url, &doc)
-	if doc.AuthURL != "" {
-		discCache.Store(issuer, doc)
+	var doc discoveryDoc
+	if err := getJSON(ctx, httpClient, issuer+"/.well-known/openid-configuration", &doc); err != nil {
+		return doc, fmt.Errorf("OIDC discovery failed: %w", err)
 	}
-	return doc
+	if strings.TrimRight(doc.Issuer, "/") != issuer {
+		return doc, fmt.Errorf("OIDC discovery: issuer is %q, want %q", doc.Issuer, issuer)
+	}
+	if doc.AuthURL == "" || doc.TokenURL == "" || doc.UserinfoURL == "" {
+		return doc, fmt.Errorf("OIDC discovery: %s lacks a required endpoint", issuer)
+	}
+	discCache.Store(issuer, doc)
+	return doc, nil
 }
 
 func defaultScopes(scopes []string, def ...string) []string {

@@ -1,9 +1,12 @@
 package core
 
 import (
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -60,6 +63,13 @@ type Options struct {
 	LogoutRedirectURL string `json:"logout_redirect_url"`
 	SignupRedirectURL string `json:"signup_redirect_url"`
 
+	// EmailConfirmURL and PasswordResetURL replace the links in outgoing
+	// email with pages of your own frontend, e.g.
+	// "https://app.example/reset". The one-time token is appended as the
+	// "token" query parameter. Headless deployments need PasswordResetURL.
+	EmailConfirmURL  string `json:"email_confirm_url"`
+	PasswordResetURL string `json:"password_reset_url"`
+
 	// SessionLifetime is how long sessions last; default 14 days.
 	SessionLifetime time.Duration `json:"session_lifetime"`
 	// SessionCookie name; default "allauth_session".
@@ -78,8 +88,9 @@ type Options struct {
 	// Provide an fs.FS whose root contains the .gohtml files.
 	Templates fs.FS
 
-	// TrustProxyHeaders uses X-Forwarded-For / X-Forwarded-Proto when
-	// running behind a reverse proxy.
+	// TrustProxyHeaders takes the client IP from the last entry of
+	// X-Forwarded-For, the one your own reverse proxy appended. Leave it
+	// off when the app is reachable directly: clients can forge the header.
 	TrustProxyHeaders bool `json:"trust_proxy_headers"`
 
 	// MFA configuration.
@@ -98,8 +109,9 @@ type Options struct {
 type MFAOptions struct {
 	// Enabled exposes TOTP + recovery code endpoints.
 	Enabled bool `json:"enabled"`
-	// ForceMFA requires users to enroll TOTP right after signup/login
-	// (HTML mode redirects to the setup page until satisfied).
+	// ForceMFA sends users without a second factor to the TOTP setup page
+	// after signup and login. JSON responses carry "mfa_setup_required".
+	// It does not block your own routes; check there if you need that.
 	ForceMFA bool `json:"force_mfa"`
 }
 
@@ -195,15 +207,71 @@ func (o *Options) Normalize() {
 	if o.RateLimiter == nil {
 		o.RateLimiter = NewMemoryRateLimiter(o.RateLimitWindow, o.RateLimitMax)
 	}
+	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
+	o.HTMLPrefix = cleanPrefix(o.HTMLPrefix)
+	o.APIPrefix = cleanPrefix(o.APIPrefix)
 	if o.Passkey.RPID == "" && o.BaseURL != "" {
 		o.Passkey.RPID = hostOf(o.BaseURL)
 	}
 	if len(o.Passkey.RPOrigins) == 0 && o.BaseURL != "" {
-		o.Passkey.RPOrigins = []string{o.BaseURL}
+		o.Passkey.RPOrigins = []string{originOf(o.BaseURL)}
 	}
 	if o.Passkey.RPName == "" {
 		o.Passkey.RPName = o.SiteName
 	}
+}
+
+// Validate reports configuration mistakes that would otherwise weaken or
+// break authentication silently. allauth.New calls it after Normalize.
+func (o *Options) Validate() error {
+	switch o.EmailVerification {
+	case VerificationMandatory, VerificationOptional, VerificationNone:
+	default:
+		return fmt.Errorf("allauth: unknown EmailVerification %q", o.EmailVerification)
+	}
+	switch o.AuthMethod {
+	case AuthMethodEmail, AuthMethodUsername, AuthMethodEmailOrUsername:
+	default:
+		return fmt.Errorf("allauth: unknown AuthMethod %q", o.AuthMethod)
+	}
+	if o.HTMLPrefix == o.APIPrefix {
+		return fmt.Errorf("allauth: HTMLPrefix and APIPrefix must differ (both %q)", o.HTMLPrefix)
+	}
+	if o.BaseURL != "" {
+		u, err := url.Parse(o.BaseURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("allauth: BaseURL %q must be an absolute http(s) URL", o.BaseURL)
+		}
+	}
+	if o.Passkey.Enabled && o.Passkey.RPID == "" {
+		return fmt.Errorf("allauth: passkeys need BaseURL or Passkey.RPID")
+	}
+	return nil
+}
+
+// LinkPrefix is the mount used for absolute links (emails, provider
+// callbacks): the browser routes when enabled, else the JSON routes.
+func (o *Options) LinkPrefix() string {
+	if o.HTMLPrefix != "" {
+		return o.HTMLPrefix
+	}
+	return o.APIPrefix
+}
+
+func cleanPrefix(p string) string {
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return ""
+	}
+	return "/" + p
+}
+
+func originOf(baseURL string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" {
+		return baseURL
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // DefaultConfig returns Options with allauth-like defaults, a log mailer
@@ -229,23 +297,21 @@ func hostOf(baseURL string) string {
 	return s
 }
 
-// ClientIP extracts the best-effort client IP for rate limiting and
-// session records. The port is stripped from RemoteAddr so that
-// keep-alive/new connections share one limiter key.
+// ClientIP returns the client IP for rate limiting and session records,
+// without the port. With trustProxy it uses the last X-Forwarded-For
+// entry: that is the one appended by the nearest proxy, while everything
+// before it is supplied by the client.
 func ClientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
-		if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-			for i := 0; i < len(xf); i++ {
-				if xf[i] == ',' {
-					return xf[:i]
-				}
+		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+			parts := strings.Split(vals[len(vals)-1], ",")
+			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+				return ip
 			}
-			return xf
 		}
 	}
-	host := r.RemoteAddr
-	if h, _, err := net.SplitHostPort(host); err == nil {
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return h
 	}
-	return host
+	return r.RemoteAddr
 }

@@ -2,19 +2,29 @@ package account
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // LoginPage renders the sign-in form.
 func (s *Service) LoginPage(w http.ResponseWriter, r *http.Request) {
+	label := map[string]string{
+		core.AuthMethodEmail:           "Email",
+		core.AuthMethodUsername:        "Username",
+		core.AuthMethodEmailOrUsername: "Email or username",
+	}[s.Opts.AuthMethod]
 	s.Responder.Page(w, r, core.TplLogin, map[string]any{
+		"login_label":      label,
 		"title":            "Sign in",
-		"action":           s.path("/login"),
-		"signup_url":       s.path("/signup"),
+		"action":           withNext(r, s.path("/login")),
+		"signup_url":       withNext(r, s.path("/signup")),
+		"signup_enabled":   s.Opts.SignupEnabled,
 		"reset_url":        s.path("/password/reset"),
-		"social_providers": s.socialProviders(),
+		"social_providers": s.socialProviders(r),
+		"passkey_enabled":  s.Opts.Passkey.Enabled,
+		"passkey_url":      s.path("/mfa/passkeys/login"),
 	})
 }
 
@@ -30,7 +40,7 @@ func (s *Service) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := form.String("login")
-	password := form.String("password")
+	password := form.Secret("password")
 	if login == "" || password == "" {
 		ve := &core.ValidationError{}
 		if login == "" {
@@ -42,13 +52,14 @@ func (s *Service) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, ve)
 		return
 	}
-	rlKey := "login:" + clientKey(r) + ":" + strings.ToLower(login)
+	rlKey := "login:" + s.clientKey(r) + ":" + strings.ToLower(login)
 	if err := s.Opts.RateLimiter.Allow(rlKey); err != nil {
 		s.Responder.Error(w, r, err)
 		return
 	}
 	u, err := s.resolveUser(r, login)
-	if err != nil {
+	if err != nil || !core.HasPassword(u.Password) {
+		core.FakeVerifyPassword(password)
 		s.Responder.Error(w, r, core.ErrInvalidCredentials)
 		return
 	}
@@ -56,46 +67,9 @@ func (s *Service) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.ErrInvalidCredentials)
 		return
 	}
-	if s.Opts.EmailVerification == core.VerificationMandatory {
-		if !s.EmailVerified(r.Context(), u.ID, core.NormalizeEmail(form.String("email"))) {
-			// Login identifier may be the username; check the primary.
-			pe, err := s.PrimaryEmail(r.Context(), u.ID)
-			if err != nil || !pe.Verified {
-				s.Responder.Error(w, r, core.WithStatus(400,
-					core.NewValidation("email", "unverified",
-						"Your email address is not confirmed yet.")))
-				return
-			}
-		}
-	}
-	totp, pks, _ := s.MFAState(r.Context(), u.ID)
-	if totp || pks > 0 {
-		sess := core.SessionFromRequest(r)
-		sess.Set(core.SessMFAPending, u.ID)
-		methods := []string{}
-		if totp {
-			methods = append(methods, "totp")
-		}
-		if pks > 0 {
-			methods = append(methods, "passkey")
-		}
-		s.Responder.OK(w, r, s.path("/mfa/authenticate"), "", map[string]any{
-			"mfa_required": true, "methods": methods,
-		})
-		return
-	}
-	s.completePasswordLogin(w, r, u)
-}
-
-func (s *Service) completePasswordLogin(w http.ResponseWriter, r *http.Request, u *core.User) {
-	sess := core.SessionFromRequest(r)
-	if _, err := s.FinishLogin(w, r, sess, u.ID); err != nil {
-		s.Responder.Error(w, r, err)
-		return
-	}
-	s.Responder.OK(w, r, s.redirectWithNext(r, s.Opts.LoginRedirectURL), "", map[string]any{
-		"user": s.userPayload(r, u),
-	})
+	s.Opts.RateLimiter.Reset(rlKey)
+	rememberNext(r)
+	s.Login(w, r, u.ID)
 }
 
 // resolveUser finds the user by the configured identifier method.
@@ -149,8 +123,8 @@ func (s *Service) currentUser(r *http.Request) *core.User {
 }
 
 // CurrentUser answers the headless "who am I" endpoint. Anonymous
-// callers receive {"status":"ok","user":null} in JSON mode and a 401
-// error page in HTML mode.
+// callers receive {"status":"ok","user":null} in JSON mode. In HTML mode
+// it is the account overview page, which requires a login.
 func (s *Service) CurrentUser(w http.ResponseWriter, r *http.Request) {
 	u := s.currentUser(r)
 	if u == nil {
@@ -161,26 +135,46 @@ func (s *Service) CurrentUser(w http.ResponseWriter, r *http.Request) {
 		s.Responder.Error(w, r, core.WithStatus(401, core.ErrNotAuthenticated))
 		return
 	}
-	s.Responder.OK(w, r, "", "", map[string]any{"user": s.userPayload(r, u)})
+	payload := s.userPayload(r, u)
+	s.Responder.PageData(w, r, core.TplAccount, map[string]any{
+		"title":           "Your account",
+		"user":            payload,
+		"has_password":    payload.HasPassword,
+		"emails_url":      s.path("/emails"),
+		"password_url":    s.path("/password/change"),
+		"sessions_url":    s.path("/sessions"),
+		"social_url":      s.path("/social/connections"),
+		"totp_url":        s.path("/mfa/totp/setup"),
+		"passkeys_url":    s.path("/mfa/passkeys"),
+		"delete_url":      s.path("/delete"),
+		"logout_url":      s.path("/logout"),
+		"mfa_enabled":     s.Opts.MFA.Enabled,
+		"passkey_enabled": s.Opts.Passkey.Enabled,
+		"social_enabled":  len(s.SocialLinks) > 0,
+	}, map[string]any{"user": payload})
 }
 
 // userPayload builds the JSON user view.
 func (s *Service) userPayload(r *http.Request, u *core.User) *core.UserPayload {
-	if u == nil {
-		return nil
-	}
-	emails, _ := s.Store.GetEmailsForUser(r.Context(), u.ID)
-	socials, _ := s.Store.GetSocialAccountsForUser(r.Context(), u.ID)
-	totp, pks, _ := s.MFAState(r.Context(), u.ID)
-	return core.BuildUserPayload(u, emails, socials, totp, pks)
+	return s.UserPayload(r.Context(), u)
 }
 
 // socialProviders returns login links for registered providers.
-func (s *Service) socialProviders() []core.SocialLink {
-	if len(s.SocialLinks) == 0 {
-		return nil
+func (s *Service) socialProviders(r *http.Request) []core.SocialLink {
+	links := make([]core.SocialLink, len(s.SocialLinks))
+	for i, l := range s.SocialLinks {
+		l.URL = withNext(r, l.URL)
+		links[i] = l
 	}
-	return s.SocialLinks
+	return links
+}
+
+// withNext forwards the page's "next" parameter to a link or form action.
+func withNext(r *http.Request, target string) string {
+	if next := core.NextParam(r); next != "" {
+		return target + "?next=" + url.QueryEscape(next)
+	}
+	return target
 }
 
 // path builds an HTML-prefixed URL.
@@ -189,17 +183,4 @@ func (s *Service) path(p string) string {
 		return p
 	}
 	return s.Opts.HTMLPrefix + p
-}
-
-func (s *Service) redirectWithNext(r *http.Request, fallback string) string {
-	if n := r.URL.Query().Get("next"); n != "" && strings.HasPrefix(n, "/") && !strings.HasPrefix(n, "//") {
-		return n
-	}
-	if _ = r.ParseForm(); r.PostForm.Get("next") != "" {
-		n := r.PostForm.Get("next")
-		if strings.HasPrefix(n, "/") && !strings.HasPrefix(n, "//") {
-			return n
-		}
-	}
-	return fallback
 }

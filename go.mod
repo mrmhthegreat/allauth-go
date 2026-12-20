@@ -1,4 +1,4 @@
-module github.com/allauth-go/allauth-go
+module github.com/mrmhthegreat/allauth-go
 
 go 1.26.0
 

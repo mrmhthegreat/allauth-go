@@ -119,6 +119,8 @@ type Passkey struct {
 	Name            string
 	CreatedAt       time.Time
 	LastUsedAt      sql.NullTime
+	BackupEligible  bool
+	BackupState     bool
 }
 
 const createUser = `-- name: CreateUser :exec
@@ -502,13 +504,16 @@ func (q *Queries) GetRecoveryCodes(ctx context.Context, userID string) ([]Recove
 	return items, rows.Err()
 }
 
-const markRecoveryCodeUsed = `-- name: MarkRecoveryCodeUsed :exec
-UPDATE recovery_codes SET used_at = ? WHERE id = ?
+const markRecoveryCodeUsed = `-- name: MarkRecoveryCodeUsed :execrows
+UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL
 `
 
-func (q *Queries) MarkRecoveryCodeUsed(ctx context.Context, usedAt time.Time, id string) error {
-	_, err := q.db.ExecContext(ctx, markRecoveryCodeUsed, usedAt, id)
-	return err
+func (q *Queries) MarkRecoveryCodeUsed(ctx context.Context, usedAt time.Time, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markRecoveryCodeUsed, usedAt, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
@@ -521,20 +526,20 @@ func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID string) error 
 }
 
 const createPasskey = `-- name: CreatePasskey :exec
-INSERT INTO passkeys (id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO passkeys (id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at, backup_eligible, backup_state)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 func (q *Queries) CreatePasskey(ctx context.Context, arg Passkey) error {
 	_, err := q.db.ExecContext(ctx, createPasskey,
 		arg.ID, arg.UserID, arg.CredentialID, arg.PublicKey, arg.AttestationType,
 		arg.Transport, arg.Aaguid, arg.SignCount, arg.CloneWarning, arg.Name,
-		arg.CreatedAt, arg.LastUsedAt)
+		arg.CreatedAt, arg.LastUsedAt, arg.BackupEligible, arg.BackupState)
 	return err
 }
 
 const getPasskeysForUser = `-- name: GetPasskeysForUser :many
-SELECT id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at FROM passkeys WHERE user_id = ?
+SELECT id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at, backup_eligible, backup_state FROM passkeys WHERE user_id = ?
 `
 
 func (q *Queries) GetPasskeysForUser(ctx context.Context, userID string) ([]Passkey, error) {
@@ -548,7 +553,8 @@ func (q *Queries) GetPasskeysForUser(ctx context.Context, userID string) ([]Pass
 		var i Passkey
 		if err := rows.Scan(&i.ID, &i.UserID, &i.CredentialID, &i.PublicKey,
 			&i.AttestationType, &i.Transport, &i.Aaguid, &i.SignCount,
-			&i.CloneWarning, &i.Name, &i.CreatedAt, &i.LastUsedAt); err != nil {
+			&i.CloneWarning, &i.Name, &i.CreatedAt, &i.LastUsedAt,
+			&i.BackupEligible, &i.BackupState); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -557,7 +563,7 @@ func (q *Queries) GetPasskeysForUser(ctx context.Context, userID string) ([]Pass
 }
 
 const getPasskey = `-- name: GetPasskey :one
-SELECT id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at FROM passkeys WHERE credential_id = ?
+SELECT id, user_id, credential_id, public_key, attestation_type, transport, aaguid, sign_count, clone_warning, name, created_at, last_used_at, backup_eligible, backup_state FROM passkeys WHERE credential_id = ?
 `
 
 func (q *Queries) GetPasskey(ctx context.Context, credentialID string) (Passkey, error) {
@@ -565,16 +571,17 @@ func (q *Queries) GetPasskey(ctx context.Context, credentialID string) (Passkey,
 	var i Passkey
 	err := row.Scan(&i.ID, &i.UserID, &i.CredentialID, &i.PublicKey,
 		&i.AttestationType, &i.Transport, &i.Aaguid, &i.SignCount,
-		&i.CloneWarning, &i.Name, &i.CreatedAt, &i.LastUsedAt)
+		&i.CloneWarning, &i.Name, &i.CreatedAt, &i.LastUsedAt,
+		&i.BackupEligible, &i.BackupState)
 	return i, err
 }
 
 const updatePasskey = `-- name: UpdatePasskey :exec
-UPDATE passkeys SET sign_count = ?, clone_warning = ?, last_used_at = ? WHERE id = ?
+UPDATE passkeys SET sign_count = ?, clone_warning = ?, last_used_at = ?, backup_state = ? WHERE id = ?
 `
 
 func (q *Queries) UpdatePasskey(ctx context.Context, arg Passkey) error {
-	_, err := q.db.ExecContext(ctx, updatePasskey, arg.SignCount, arg.CloneWarning, arg.LastUsedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, updatePasskey, arg.SignCount, arg.CloneWarning, arg.LastUsedAt, arg.BackupState, arg.ID)
 	return err
 }
 

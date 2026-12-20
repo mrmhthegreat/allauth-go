@@ -88,6 +88,7 @@ const (
 	SessMFAPending    = "mfa_pending_user" // user id pending second factor
 	SessSocialState   = "social_state"
 	SessSocialConnect = "social_connect"
+	SessNext          = "login_next" // where to go once a multi-step login completes
 	SessWebAuthnReg   = "webauthn_reg"
 	SessWebAuthnLogin = "webauthn_login"
 )
@@ -142,6 +143,8 @@ type Passkey struct {
 	AAGUID          string     `json:"aaguid"`
 	SignCount       uint32     `json:"sign_count"`
 	CloneWarning    bool       `json:"clone_warning"`
+	BackupEligible  bool       `json:"backup_eligible"` // synced passkey (iCloud, Google...); fixed at registration
+	BackupState     bool       `json:"backup_state"`
 	Name            string     `json:"name"`
 	CreatedAt       time.Time  `json:"created_at"`
 	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`

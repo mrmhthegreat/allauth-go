@@ -1,17 +1,25 @@
 {{define "content"}}
 <form method="post" action="{{.action}}">
 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-<label for="login">Email or username</label>
-<input type="text" id="login" name="login" value="{{.login}}" required autofocus>
+<label for="login">{{with .login_label}}{{.}}{{else}}Email or username{{end}}</label>
+<input type="text" id="login" name="login" value="{{.login}}" autocomplete="username" required autofocus>
 <label for="password">Password</label>
-<input type="password" id="password" name="password" required>
+<input type="password" id="password" name="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>
+{{if .passkey_enabled}}
+<button id="passkey-btn" type="button" style="background:var(--card);color:var(--fg);border:1px solid var(--border);margin-top:10px">Sign in with a passkey</button>
+<div id="passkey-err" class="flash-err" role="alert" style="margin-top:14px" hidden></div>
+<script>
+{{template "passkey_js" .}}
+onPasskeyClick("passkey-btn", async () => { location.href = (await passkeyLogin("{{.passkey_url}}")).redirect; });
+</script>
+{{end}}
 {{if .social_providers}}
 <div style="margin-top:16px;text-align:center;color:var(--muted);font-size:12px">or continue with</div>
 {{range .social_providers}}
 <div style="margin-top:8px"><a href="{{.URL}}" style="display:block;text-align:center;padding:9px;border:1px solid var(--border);border-radius:6px;color:var(--fg);text-decoration:none;font-size:14px">{{.Label}}</a></div>
 {{end}}
 {{end}}
-<p class="hint"><a href="{{.signup_url}}">Create an account</a> &middot; <a href="{{.reset_url}}">Forgot password?</a></p>
+<p class="hint">{{if .signup_enabled}}<a href="{{.signup_url}}">Create an account</a> &middot; {{end}}<a href="{{.reset_url}}">Forgot password?</a></p>
 {{end}}

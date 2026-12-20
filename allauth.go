@@ -11,11 +11,12 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
-	"github.com/allauth-go/allauth-go/account"
-	"github.com/allauth-go/allauth-go/core"
-	"github.com/allauth-go/allauth-go/mfa"
-	"github.com/allauth-go/allauth-go/social"
+	"github.com/mrmhthegreat/allauth-go/account"
+	"github.com/mrmhthegreat/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/mfa"
+	"github.com/mrmhthegreat/allauth-go/social"
 )
 
 // Config re-exports core.Options so users only import this package for
@@ -43,12 +44,15 @@ type Allauth struct {
 //	opts := allauth.DefaultConfig()
 //	opts.BaseURL = "https://example.com"
 //	opts.Mailer = core.NewSMTPMailer(...)
-//	opts.Providers["google"] = social.ProviderConfig{...} // see NewGoogle
 //
 //	a, err := allauth.New(opts, store)
-//	http.Handle("/accounts/", a.Handler())
+//	a.RegisterGoogle(clientID, clientSecret)
+//	http.Handle("/", a.Handler())
 func New(opts Config, store core.Storer) (*Allauth, error) {
 	opts.Normalize()
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
 	renderer, err := core.NewTemplateRenderer(opts.Templates)
 	if err != nil {
 		return nil, err
@@ -57,21 +61,13 @@ func New(opts Config, store core.Storer) (*Allauth, error) {
 	sessions := core.NewSessionManager(store, &opts)
 
 	acct := account.New(deps, sessions)
-	reg := social.NewRegistry()
-	soc := social.New(deps, reg)
+	soc := social.New(deps, social.NewRegistry())
 	mfaSvc := mfa.New(deps)
 
 	// Wire cross-module login completion (avoids import cycles).
-	soc.Login = func(w http.ResponseWriter, r *http.Request, s *core.Session, userID string) error {
-		_, err := acct.FinishLogin(w, r, s, userID)
-		return err
-	}
-	mfaSvc.CompleteLogin = func(w http.ResponseWriter, r *http.Request, s *core.Session, userID string) error {
-		_, err := acct.FinishLogin(w, r, s, userID)
-		return err
-	}
+	soc.Login = acct.Login
+	mfaSvc.CompleteLogin = acct.FinishLogin
 
-	// Social buttons on the login/signup pages.
 	a := &Allauth{
 		Config:   &opts,
 		Store:    store,
@@ -79,13 +75,6 @@ func New(opts Config, store core.Storer) (*Allauth, error) {
 		Account:  acct,
 		Social:   soc,
 		MFA:      mfaSvc,
-	}
-	for _, name := range reg.Names() {
-		acct.SocialLinks = append(acct.SocialLinks, core.SocialLink{
-			Name:  name,
-			Label: providerLabel(name),
-			URL:   opts.HTMLPrefix + "/social/login/" + name,
-		})
 	}
 	if err := a.mountRoutes(); err != nil {
 		return nil, err
@@ -128,7 +117,7 @@ func (a *Allauth) UserFromSessionID(sid string) *core.User {
 	}
 	ctx := context.Background()
 	sess, err := a.Store.GetSession(ctx, sid)
-	if err != nil || sess.UserID == "" {
+	if err != nil || sess.UserID == "" || sess.ExpiresAt.Before(time.Now()) {
 		return nil
 	}
 	u, err := a.Store.GetUser(ctx, sess.UserID)
@@ -143,10 +132,32 @@ func (a *Allauth) UserFromSessionID(sid string) *core.User {
 //
 //	r.Use(allauth.Middleware())          // chi / stdlib
 //	e.Use(echo.WrapMiddleware(a.Middleware()))
-//	r.Use(gin.WrapH(http.Handler(...)))  // see docs/adapters.md
+//	r.Use(ginadapter.Middleware(a))
 func (a *Allauth) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return a.withMiddleware(next)
+	}
+}
+
+// RequireUser is Middleware plus a gate: anonymous browsers are sent to
+// the login page and come back afterwards. Requests that do not accept
+// HTML get a 401 JSON error.
+func (a *Allauth) RequireUser() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return a.withMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := a.User(r)
+			if u != nil {
+				core.WithUser(u, next).ServeHTTP(w, r)
+				return
+			}
+			mode := core.ModeJSON
+			if a.Config.HTMLPrefix != "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				mode = core.ModeHTML
+			}
+			core.WithMode(mode, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				a.Account.Responder.Error(w, r, core.ErrNotAuthenticated)
+			})).ServeHTTP(w, r)
+		}))
 	}
 }
 
@@ -201,6 +212,7 @@ func (a *Allauth) mountRoutes() error {
 // session middleware wraps the whole mux already).
 func (a *Allauth) chain(h http.HandlerFunc, mode core.RequestMode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, core.MaxBodyBytes)
 		sess := core.SessionFromRequest(r)
 		var user *core.User
 		if sess.UserID != "" {
@@ -216,9 +228,7 @@ func (a *Allauth) chain(h http.HandlerFunc, mode core.RequestMode) http.HandlerF
 }
 
 func (a *Allauth) withMiddleware(next http.Handler) http.Handler {
-	return a.Sessions.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r)
-	}))
+	return a.Sessions.Middleware(next)
 }
 
 // providerLabel renders a friendly button label.
@@ -233,6 +243,9 @@ func providerLabel(name string) string {
 	case "linkedin":
 		return "Continue with LinkedIn"
 	}
+	if name == "" {
+		return "Continue"
+	}
 	return "Continue with " + strings.ToUpper(name[:1]) + name[1:]
 }
 
@@ -240,7 +253,11 @@ func providerLabel(name string) string {
 
 // registerProvider wires a provider and adds its login button.
 func (a *Allauth) registerProvider(name string, p social.Provider) {
+	_, replaced := a.Social.Registry.Get(name)
 	a.Social.Registry.Register(p)
+	if replaced {
+		return // the button exists already
+	}
 	a.Account.SocialLinks = append(a.Account.SocialLinks, core.SocialLink{
 		Name:  name,
 		Label: providerLabel(name),

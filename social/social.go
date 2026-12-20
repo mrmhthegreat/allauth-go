@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/oauth2"
 
-	"github.com/allauth-go/allauth-go/core"
+	"github.com/mrmhthegreat/allauth-go/core"
 )
 
 // ProviderConfig supplies client credentials for a provider.
@@ -27,6 +30,17 @@ type ProviderConfig struct {
 	Issuer string
 	// RedirectOverride replaces the computed callback URL.
 	RedirectOverride string
+	// TrustEmail treats addresses as verified although the provider does
+	// not say so. Only set it for an identity provider you control: whoever
+	// can pick an address there can sign in to the matching local account.
+	TrustEmail bool
+}
+
+func (c ProviderConfig) redirect(computed string) string {
+	if c.RedirectOverride != "" {
+		return c.RedirectOverride
+	}
+	return computed
 }
 
 // ProviderUser is the normalized profile returned by a provider.
@@ -53,6 +67,7 @@ type Provider interface {
 type oauth2Provider struct {
 	name              string
 	conf              *oauth2.Config
+	trustEmail        bool
 	fetch             func(ctx context.Context, c *oauth2.Config, tok *oauth2.Token) (*ProviderUser, error)
 	fetchUserOverride func(ctx context.Context, code string) (*ProviderUser, error)
 }
@@ -67,6 +82,7 @@ func (p *oauth2Provider) FetchUser(ctx context.Context, code string) (*ProviderU
 	if p.fetchUserOverride != nil {
 		return p.fetchUserOverride(ctx, code)
 	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
 	tok, err := p.conf.Exchange(ctx, code)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
@@ -76,7 +92,23 @@ func (p *oauth2Provider) FetchUser(ctx context.Context, code string) (*ProviderU
 		return nil, err
 	}
 	pu.Provider = p.name
+	if p.trustEmail && pu.Email != "" {
+		pu.EmailVerified = true
+	}
 	return pu, nil
+}
+
+// httpClient bounds every provider call; a hanging provider must not pin
+// request goroutines.
+var httpClient = &http.Client{Timeout: 10 * time.Second}
+
+// flexBool decodes true and "true": some identity providers (Amazon
+// Cognito, for one) send email_verified as a string.
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	*b = flexBool(strings.EqualFold(strings.Trim(string(data), `"`), "true"))
+	return nil
 }
 
 func getJSON(ctx context.Context, client *http.Client, url string, out any) error {
@@ -94,7 +126,7 @@ func getJSON(ctx context.Context, client *http.Client, url string, out any) erro
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("provider API %s: %s", resp.Status, string(body))
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
 // Registry holds the active providers.
@@ -130,12 +162,7 @@ func (reg *Registry) Names() []string {
 	for n := range reg.providers {
 		names = append(names, n)
 	}
-	// simple alphabetical order
-	for i := 1; i < len(names); i++ {
-		for j := i; j > 0 && names[j] < names[j-1]; j-- {
-			names[j], names[j-1] = names[j-1], names[j]
-		}
-	}
+	slices.Sort(names)
 	return names
 }
 
@@ -143,9 +170,9 @@ func (reg *Registry) Names() []string {
 type Service struct {
 	core.Service
 	Registry *Registry
-	// Login completes a login after a successful flow. The root package
-	// wires this to the account service.
-	Login func(w http.ResponseWriter, r *http.Request, sess *core.Session, userID string) error
+	// Login continues after the provider has identified the user and writes
+	// the response. The root package wires it to account.Service.Login.
+	Login func(w http.ResponseWriter, r *http.Request, userID string)
 }
 
 // New builds the social service; providers are registered separately
@@ -171,10 +198,10 @@ func (s *Service) Routes() []core.RouteDef {
 
 // CallbackURL computes the provider redirect URI.
 func (s *Service) CallbackURL(p Provider) string {
-	return s.Opts.BaseURL + s.Opts.HTMLPrefix + "/social/login/" + p.Name() + "/callback"
+	return s.CallbackURLFor(p.Name())
 }
 
 // CallbackURLFor computes the redirect URI for a provider name.
 func (s *Service) CallbackURLFor(name string) string {
-	return s.Opts.BaseURL + s.Opts.HTMLPrefix + "/social/login/" + name + "/callback"
+	return s.Opts.BaseURL + s.Opts.LinkPrefix() + "/social/login/" + name + "/callback"
 }
